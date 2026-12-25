@@ -1,0 +1,6 @@
+{
+  "name": "蒼穹原谷 — Primal Valley",
+  "description": "一款擁有廣大開放史前世界、多樣化恐龍生態與行為 AI、即時泥地腳印凹陷與流暢近戰／投擲戰鬥的 3D 動作冒險遊戲。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
