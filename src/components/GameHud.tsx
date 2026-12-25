@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Pause, RotateCcw, Volume2, VolumeX } from 'lucide-react';
 import { getRiverCenterZ } from '../game/terrainMath';
 import type { HudSnapshot, WeaponStance } from '../game/types';
@@ -103,6 +103,111 @@ function RadarMinimap({ hud }: { hud: HudSnapshot }) {
   );
 }
 
+function VirtualJoystick({ onMove }: { onMove: (x: number, z: number) => void }) {
+  const baseRef = useRef<HTMLDivElement | null>(null);
+  const pointerIdRef = useRef<number | null>(null);
+  const [knob, setKnob] = useState<{ x: number; y: number; active: boolean }>({
+    x: 0,
+    y: 0,
+    active: false,
+  });
+
+  const maxRadius = 38;
+
+  const updateFromClient = useCallback(
+    (clientX: number, clientY: number) => {
+      const el = baseRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const cx = rect.left + rect.width / 2;
+      const cy = rect.top + rect.height / 2;
+      let dx = clientX - cx;
+      let dy = clientY - cy;
+      const dist = Math.hypot(dx, dy);
+      if (dist > maxRadius) {
+        const s = maxRadius / dist;
+        dx *= s;
+        dy *= s;
+      }
+      const normX = dx / maxRadius;
+      const normY = dy / maxRadius;
+      const deadzone = 0.08;
+      const mag = Math.hypot(normX, normY);
+      if (mag < deadzone) {
+        onMove(0, 0);
+      } else {
+        onMove(normX, -normY);
+      }
+      setKnob({ x: dx, y: dy, active: true });
+    },
+    [onMove]
+  );
+
+  const release = useCallback(() => {
+    pointerIdRef.current = null;
+    setKnob({ x: 0, y: 0, active: false });
+    onMove(0, 0);
+  }, [onMove]);
+
+  return (
+    <div
+      ref={baseRef}
+      role="application"
+      aria-label="移動搖桿"
+      onPointerDown={(e) => {
+        if (pointerIdRef.current !== null) return;
+        pointerIdRef.current = e.pointerId;
+        e.currentTarget.setPointerCapture(e.pointerId);
+        updateFromClient(e.clientX, e.clientY);
+      }}
+      onPointerMove={(e) => {
+        if (pointerIdRef.current !== e.pointerId) return;
+        updateFromClient(e.clientX, e.clientY);
+      }}
+      onPointerUp={(e) => {
+        if (pointerIdRef.current !== e.pointerId) return;
+        release();
+      }}
+      onPointerCancel={(e) => {
+        if (pointerIdRef.current !== e.pointerId) return;
+        release();
+      }}
+      className="relative w-28 h-28 rounded-full touch-none select-none pointer-events-auto flex items-center justify-center"
+      style={{
+        background: 'rgba(16, 20, 15, 0.72)',
+        border: `1.5px solid ${knob.active ? 'rgba(227, 157, 59, 0.78)' : 'rgba(227, 157, 59, 0.42)'}`,
+        boxShadow: '0 6px 20px rgba(0, 0, 0, 0.38), inset 0 0 18px rgba(0, 0, 0, 0.42)',
+      }}
+    >
+      {/* Subtle cardinal guide ticks */}
+      <span className="w-1 h-2 bg-[#f3ead8]/28 rounded-full absolute top-2 left-1/2 -translate-x-1/2" />
+      <span className="w-1 h-2 bg-[#f3ead8]/28 rounded-full absolute bottom-2 left-1/2 -translate-x-1/2" />
+      <span className="w-2 h-1 bg-[#f3ead8]/28 rounded-full absolute left-2 top-1/2 -translate-y-1/2" />
+      <span className="w-2 h-1 bg-[#f3ead8]/28 rounded-full absolute right-2 top-1/2 -translate-y-1/2" />
+
+      {/* Center ring */}
+      <span
+        className="w-14 h-14 rounded-full pointer-events-none"
+        style={{ border: '1px solid rgba(235, 220, 185, 0.14)' }}
+      />
+
+      {/* Responsive analog thumb knob */}
+      <div
+        className="absolute w-12 h-12 rounded-full pointer-events-none transition-transform"
+        style={{
+          transform: `translate(${knob.x}px, ${knob.y}px)`,
+          transitionDuration: knob.active ? '0ms' : '140ms',
+          background: knob.active
+            ? 'radial-gradient(circle at 35% 32%, #ffd07a, #d98d2b 72%, #8e5614 100%)'
+            : 'radial-gradient(circle at 35% 32%, #e8dec8, #a99b7f 72%, #5c5342 100%)',
+          border: '1.5px solid rgba(255, 244, 214, 0.65)',
+          boxShadow: '0 4px 12px rgba(0, 0, 0, 0.5)',
+        }}
+      />
+    </div>
+  );
+}
+
 export function GameHud({
   hud,
   onToggleMute,
@@ -182,16 +287,16 @@ export function GameHud({
       )}
 
       {/* TOP-LEFT CLUSTER: Vitality, Stamina, Tonic & Weapon Stance */}
-      <div className="fixed top-4 left-4 sm:top-5 sm:left-5 flex flex-col gap-2.5 max-w-[260px]">
-        <div className="hud-panel px-3.5 py-2.5 rounded-sm">
+      <div className="fixed top-3 left-3 sm:top-5 sm:left-5 flex flex-col gap-1.5 sm:gap-2.5 max-w-[200px] sm:max-w-[260px]">
+        <div className="hud-panel px-2.5 py-1.5 sm:px-3.5 sm:py-2.5 rounded-sm">
           <div className="flex items-baseline justify-between mb-1">
             <span className="text-[10px] tracking-[0.16em] text-[#d8cbb2]/80">生命</span>
-            <span className="text-sm font-bold tabular-nums text-[#f7f0e0]">
+            <span className="text-xs sm:text-sm font-bold tabular-nums text-[#f7f0e0]">
               {hud.hp}
-              <span className="text-[11px] font-normal text-[#c8bba0]/75">/{hud.maxHp}</span>
+              <span className="text-[10px] sm:text-[11px] font-normal text-[#c8bba0]/75">/{hud.maxHp}</span>
             </span>
           </div>
-          <div className="relative h-2.5 w-44 sm:w-48 bg-[#1f241c] overflow-hidden rounded-[1px]">
+          <div className="relative h-2 sm:h-2.5 w-32 sm:w-48 bg-[#1f241c] overflow-hidden rounded-[1px]">
             <div
               className="absolute inset-y-0 left-0 bg-[#f0ad4d]/65 transition-all duration-300"
               style={{ width: `${ghostPct}%` }}
@@ -202,7 +307,7 @@ export function GameHud({
             />
           </div>
 
-          <div className="mt-2 h-1.5 w-44 sm:w-48 bg-[#1f241c] overflow-hidden rounded-[1px]">
+          <div className="mt-1.5 sm:mt-2 h-1.5 w-32 sm:w-48 bg-[#1f241c] overflow-hidden rounded-[1px]">
             <div
               className="h-full bg-[#c9b06b] transition-all duration-75"
               style={{ width: `${staminaPct}%` }}
@@ -257,7 +362,7 @@ export function GameHud({
       </div>
 
       {/* TOP-CENTER: Engaged Dinosaur Target Bar & Event Banner */}
-      <div className="fixed top-4 left-1/2 -translate-x-1/2 flex flex-col items-center gap-2 max-w-[90vw]">
+      <div className="fixed top-[128px] sm:top-4 left-1/2 -translate-x-1/2 flex flex-col items-center gap-2 max-w-[92vw]">
         {hud.target && (
           <div className="hud-panel px-4 py-2 rounded-sm min-w-[240px] sm:min-w-[300px]">
             <div className="flex items-baseline justify-between gap-4 mb-1">
@@ -293,15 +398,15 @@ export function GameHud({
       </div>
 
       {/* TOP-RIGHT CLUSTER: Utility Buttons, Objective Tally & Live Radar */}
-      <div className="fixed top-4 right-4 sm:top-5 sm:right-5 flex flex-col items-end gap-2.5">
-        <div className="flex items-center gap-2">
-          <div className="hud-panel px-3 py-1.5 rounded-sm text-right">
-            <div className="text-[10px] tracking-[0.14em] text-[#c8bba0]/75">
+      <div className="fixed top-3 right-3 sm:top-5 sm:right-5 flex flex-col items-end gap-2">
+        <div className="flex flex-col-reverse sm:flex-row items-end sm:items-center gap-1.5 sm:gap-2">
+          <div className="hud-panel px-2.5 py-1 sm:px-3 sm:py-1.5 rounded-sm text-right">
+            <div className="text-[9px] sm:text-[10px] tracking-[0.14em] text-[#c8bba0]/75">
               霸王龍目標
             </div>
-            <div className="text-sm font-bold tabular-nums text-[#f0ad4d]">
+            <div className="text-xs sm:text-sm font-bold tabular-nums text-[#f0ad4d]">
               {hud.apexTotal - hud.apexRemaining}/{hud.apexTotal}
-              <span className="text-[11px] font-normal text-[#f3ead8]/75 ml-2">
+              <span className="text-[10px] sm:text-[11px] font-normal text-[#f3ead8]/75 ml-1.5 sm:ml-2">
                 {hud.score} 分
               </span>
             </div>
@@ -360,64 +465,27 @@ export function GameHud({
       </div>
 
       {/* MOBILE TOUCH CONTROLS (hidden on desktop) */}
-      <div className="md:hidden fixed bottom-4 left-4 right-4 flex items-end justify-between pointer-events-none">
-        <div className="grid grid-cols-3 gap-1.5 pointer-events-auto">
-          <div />
-          <button
-            type="button"
-            aria-label="前進"
-            onPointerDown={() => onVirtualMove(0, 1)}
-            onPointerUp={() => onVirtualMove(0, 0)}
-            onPointerLeave={() => onVirtualMove(0, 0)}
-            className="w-11 h-11 hud-panel rounded-sm text-sm font-bold text-[#f3ead8]"
-          >
-            ↑
-          </button>
-          <div />
-          <button
-            type="button"
-            aria-label="左移"
-            onPointerDown={() => onVirtualMove(-1, 0)}
-            onPointerUp={() => onVirtualMove(0, 0)}
-            onPointerLeave={() => onVirtualMove(0, 0)}
-            className="w-11 h-11 hud-panel rounded-sm text-sm font-bold text-[#f3ead8]"
-          >
-            ←
-          </button>
-          <button
-            type="button"
-            aria-label="後退"
-            onPointerDown={() => onVirtualMove(0, -1)}
-            onPointerUp={() => onVirtualMove(0, 0)}
-            onPointerLeave={() => onVirtualMove(0, 0)}
-            className="w-11 h-11 hud-panel rounded-sm text-sm font-bold text-[#f3ead8]"
-          >
-            ↓
-          </button>
-          <button
-            type="button"
-            aria-label="右移"
-            onPointerDown={() => onVirtualMove(1, 0)}
-            onPointerUp={() => onVirtualMove(0, 0)}
-            onPointerLeave={() => onVirtualMove(0, 0)}
-            className="w-11 h-11 hud-panel rounded-sm text-sm font-bold text-[#f3ead8]"
-          >
-            →
-          </button>
-        </div>
+      <div className="md:hidden fixed bottom-5 left-5 right-5 flex items-end justify-between pointer-events-none">
+        <VirtualJoystick onMove={onVirtualMove} />
 
-        <div className="flex items-center gap-2 pointer-events-auto">
+        <div className="flex items-center gap-2.5 pointer-events-auto">
           <button
             type="button"
-            onClick={onDodge}
-            className="w-12 h-12 hud-panel rounded-full text-xs font-bold text-[#f3ead8]"
+            onPointerDown={(e) => {
+              e.preventDefault();
+              onDodge();
+            }}
+            className="w-13 h-13 hud-panel rounded-full text-xs font-bold text-[#f3ead8] active:scale-95 transition-transform touch-none select-none"
           >
             閃避
           </button>
           <button
             type="button"
-            onClick={onPrimaryAttack}
-            className="w-14 h-14 rounded-full text-xs font-bold text-[#17120c] bg-[#e39d3b]"
+            onPointerDown={(e) => {
+              e.preventDefault();
+              onPrimaryAttack();
+            }}
+            className="w-16 h-16 rounded-full text-sm font-bold text-[#17120c] bg-[#e39d3b] border border-[#ffd894]/70 shadow-lg active:scale-95 transition-transform touch-none select-none"
           >
             攻擊
           </button>

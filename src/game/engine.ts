@@ -9,6 +9,11 @@ import {
   checkVictoryCondition,
   evaluateDinoAI,
 } from './combatRules';
+import {
+  BlenderDinoLibrary,
+  animateGlbDinosaurRig,
+  type GlbDinosaurRig,
+} from './blenderDinoLoader';
 import { animateDinosaurRig, buildDinosaurRig, type DinosaurRig } from './dinosaurBuilder';
 import { buildPrehistoricFlora, type FloraWorldHandles } from './floraBuilder';
 import { MudDeformationSystem } from './mudSystem';
@@ -34,10 +39,16 @@ import {
   type WeaponStance,
 } from './types';
 
+type AnyDinoRig = DinosaurRig | GlbDinosaurRig;
+
+function isGlbRig(rig: AnyDinoRig): rig is GlbDinosaurRig {
+  return (rig as GlbDinosaurRig).kind === 'glb';
+}
+
 interface DinoActor {
   id: number;
   species: DinoSpecies;
-  rig: DinosaurRig;
+  rig: AnyDinoRig;
   x: number;
   y: number;
   z: number;
@@ -146,6 +157,7 @@ export class PrimalValleyEngine {
   private readonly sunLight: THREE.DirectionalLight;
   private readonly audio: PrimalAudio;
   private readonly textures: ProceduralTexturePack;
+  private readonly dinoLibrary = new BlenderDinoLibrary();
   private readonly mudSystem: MudDeformationSystem;
   private readonly terrain: WorldTerrainHandles;
   private readonly flora: FloraWorldHandles;
@@ -390,8 +402,18 @@ export class PrimalValleyEngine {
       this.javelins.push({ mesh: jg, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, life: 0, active: false });
     }
 
-    // Spawn living prehistoric ecosystem
+    // Spawn living prehistoric ecosystem immediately (instant frame 0)
     this.resetWorldState(false);
+
+    // Preload Blender-sculpted GLB dinosaurs & seamlessly upgrade active actors on arrival
+    document.body.dataset.blenderDinos = '0';
+    let loadedSpeciesCount = 0;
+    void this.dinoLibrary.preloadAll((species) => {
+      if (this.isDisposed) return;
+      loadedSpeciesCount += 1;
+      document.body.dataset.blenderDinos = String(loadedSpeciesCount);
+      this.upgradeDinosForSpecies(species);
+    });
 
     // Pre-warm shaders on GPU
     if (!this.isSoftwareGl) {
@@ -423,9 +445,25 @@ export class PrimalValleyEngine {
     this.dinos.length = 0;
   }
 
+  private upgradeDinosForSpecies(species: DinoSpecies): void {
+    for (const d of this.dinos) {
+      if (d.species !== species || isGlbRig(d.rig)) continue;
+      const nextRig = this.dinoLibrary.instantiate(species, this.textures);
+      if (!nextRig) continue;
+      this.scene.remove(d.rig.root);
+      d.rig.dispose();
+      nextRig.root.position.set(d.x, d.y, d.z);
+      nextRig.root.rotation.y = d.yaw;
+      this.scene.add(nextRig.root);
+      d.rig = nextRig;
+    }
+  }
+
   private spawnDino(id: number, species: DinoSpecies, x: number, z: number, yaw: number): void {
     const spec = SPECIES_SPECS[species];
-    const rig = buildDinosaurRig(species, this.textures);
+    const rig: AnyDinoRig =
+      this.dinoLibrary.instantiate(species, this.textures) ??
+      buildDinosaurRig(species, this.textures);
     const y = getTerrainHeight(x, z);
     rig.root.position.set(x, y, z);
     rig.root.rotation.y = yaw;
@@ -1215,10 +1253,17 @@ export class PrimalValleyEngine {
 
       if (d.state === 'ko') {
         d.koProgress = Math.min(1, d.koProgress + dt * 1.65);
-        animateDinosaurRig(
-          d.rig, d.species, 'ko', 'none', 0, d.walkCycle, d.stateTimer, this.simTime,
-          d.hitFlash, d.koProgress, { onFootstep: () => {} }, _v2
-        );
+        if (isGlbRig(d.rig)) {
+          animateGlbDinosaurRig(
+            d.rig, d.species, 'ko', 'none', 0, d.walkCycle, d.stateTimer, this.simTime,
+            d.hitFlash, d.koProgress, () => {}
+          );
+        } else {
+          animateDinosaurRig(
+            d.rig, d.species, 'ko', 'none', 0, d.walkCycle, d.stateTimer, this.simTime,
+            d.hitFlash, d.koProgress, { onFootstep: () => {} }, _v2
+          );
+        }
         continue;
       }
 
@@ -1426,44 +1471,60 @@ export class PrimalValleyEngine {
       d.rig.root.rotation.y = d.yaw;
 
       // Animate & stamp REAL mud footprints exactly where each dinosaur foot lands!
-      animateDinosaurRig(
-        d.rig,
-        d.species,
-        d.state,
-        d.attackKind,
-        moveSpd,
-        d.walkCycle,
-        d.stateTimer,
-        this.simTime,
-        d.hitFlash,
-        d.koProgress,
-        {
-          onFootstep: (fx, fz) => {
-            const printed = this.mudSystem.stampFootprint(
-              fx,
-              fz,
-              d.yaw,
-              spec.footprintRadius,
-              spec.footprintDepth,
-              d.rig.footprintKind
-            );
-            const distToPlayer = Math.hypot(fx - this.px, fz - this.pz);
-            if (printed > 0.14) {
-              const fy = getTerrainHeight(fx, fz);
-              // Splash mud clods & wet soil upward on heavy footfalls!
-              const clods = d.species === 'brachiosaurus' || d.species === 'trex' ? 10 : 5;
-              this.spawnParticles(fx, fy + 0.08, fz, clods, 0x382616, d.species === 'brachiosaurus' ? 4.4 : 3.2, 0.14, 16);
-              if (distToPlayer < 26 && (d.species === 'brachiosaurus' || d.species === 'trex')) {
-                this.trauma = Math.min(1, this.trauma + Math.max(0.05, (1 - distToPlayer / 26) * 0.14));
-              }
-            }
-            if (!ambientOnly) {
-              this.audio.playFootstep(spec.mass, getMudSoftness(fx, fz), distToPlayer);
-            }
-          },
-        },
-        _v2
-      );
+      const handleFootstep = (fx: number, fz: number) => {
+        const printed = this.mudSystem.stampFootprint(
+          fx,
+          fz,
+          d.yaw,
+          spec.footprintRadius,
+          spec.footprintDepth,
+          d.rig.footprintKind
+        );
+        const distToPlayer = Math.hypot(fx - this.px, fz - this.pz);
+        if (printed > 0.14) {
+          const fy = getTerrainHeight(fx, fz);
+          // Splash mud clods & wet soil upward on heavy footfalls!
+          const clods = d.species === 'brachiosaurus' || d.species === 'trex' ? 10 : 5;
+          this.spawnParticles(fx, fy + 0.08, fz, clods, 0x382616, d.species === 'brachiosaurus' ? 4.4 : 3.2, 0.14, 16);
+          if (distToPlayer < 26 && (d.species === 'brachiosaurus' || d.species === 'trex')) {
+            this.trauma = Math.min(1, this.trauma + Math.max(0.05, (1 - distToPlayer / 26) * 0.14));
+          }
+        }
+        if (!ambientOnly) {
+          this.audio.playFootstep(spec.mass, getMudSoftness(fx, fz), distToPlayer);
+        }
+      };
+
+      if (isGlbRig(d.rig)) {
+        animateGlbDinosaurRig(
+          d.rig,
+          d.species,
+          d.state,
+          d.attackKind,
+          moveSpd,
+          d.walkCycle,
+          d.stateTimer,
+          this.simTime,
+          d.hitFlash,
+          d.koProgress,
+          handleFootstep
+        );
+      } else {
+        animateDinosaurRig(
+          d.rig,
+          d.species,
+          d.state,
+          d.attackKind,
+          moveSpd,
+          d.walkCycle,
+          d.stateTimer,
+          this.simTime,
+          d.hitFlash,
+          d.koProgress,
+          { onFootstep: handleFootstep },
+          _v2
+        );
+      }
     }
 
     if (!telegraphRingVisible) {

@@ -45,7 +45,6 @@ function seededRand(seed: number): () => number {
 function normalizeForMerge(g: THREE.BufferGeometry): THREE.BufferGeometry {
   const nonIdx = g.index ? g.toNonIndexed() : g.clone();
   if (!nonIdx.attributes.normal) nonIdx.computeVertexNormals();
-  // Remove extraneous attributes so mergeGeometries never fails
   for (const key of Object.keys(nonIdx.attributes)) {
     if (key !== 'position' && key !== 'normal' && key !== 'uv') {
       nonIdx.deleteAttribute(key);
@@ -58,112 +57,160 @@ function normalizeForMerge(g: THREE.BufferGeometry): THREE.BufferGeometry {
   return nonIdx;
 }
 
-function addColor(g: THREE.BufferGeometry, r: number, gCol: number, b: number): THREE.BufferGeometry {
-  const count = g.attributes.position.count;
-  const cols = new Float32Array(count * 3);
-  for (let i = 0; i < count; i++) {
-    cols[i * 3] = r;
-    cols[i * 3 + 1] = gCol;
-    cols[i * 3 + 2] = b;
+/** Curved botanical foliage card preserving UVs for alpha-cutout leaf spray textures */
+function createCurvedLeafCard(width: number, height: number, archDrop = 0.25): THREE.BufferGeometry {
+  const g = new THREE.PlaneGeometry(width, height, 2, 2);
+  const pos = g.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const nx = x / (width * 0.5);
+    const ny = y / (height * 0.5);
+    // Gentle dome/arch curvature catches sunlight naturally from every camera angle
+    pos.setZ(i, -(nx * nx + ny * ny) * archDrop);
   }
-  g.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+  g.computeVertexNormals();
   return g;
 }
 
-/** 1. Araucaria (Prehistoric Monkey-Puzzle Pine): curved trunk + tiered horizontal branch whorls */
+/** Multi-angle intersecting cluster of matte alpha-cutout cards (ZERO glossy green glass balls!) */
+function createFoliageCardCluster(
+  center: THREE.Vector3,
+  size: number,
+  cardCount: number,
+  rand: () => number,
+  archDrop = 0.35
+): THREE.BufferGeometry[] {
+  const parts: THREE.BufferGeometry[] = [];
+  for (let i = 0; i < cardCount; i++) {
+    const card = createCurvedLeafCard(size * (0.85 + rand() * 0.3), size * (0.85 + rand() * 0.3), archDrop);
+    // Mix horizontal umbrellas, tilted canopies, and vertical cross-cards for rich 3D volume
+    const pitch = i < 2 ? -Math.PI * 0.42 + (rand() - 0.5) * 0.35 : (rand() - 0.5) * 1.15;
+    const yaw = (i / cardCount) * Math.PI * 2 + rand() * 0.4;
+    const roll = (rand() - 0.5) * 0.5;
+    card.rotateX(pitch);
+    card.rotateY(yaw);
+    card.rotateZ(roll);
+    card.translate(
+      center.x + (rand() - 0.5) * size * 0.45,
+      center.y + (rand() - 0.5) * size * 0.25,
+      center.z + (rand() - 0.5) * size * 0.45
+    );
+    parts.push(normalizeForMerge(card));
+    card.dispose();
+  }
+  return parts;
+}
+
+/** 1. Araucaria (Monkey-Puzzle Pine): curved trunk + real radial branch arms + spiky needle alpha cards */
 function buildAraucariaGeos(): { trunk: THREE.BufferGeometry; foliage: THREE.BufferGeometry } {
+  const rand = seededRand(1122);
+  const trunkParts: THREE.BufferGeometry[] = [];
   const curve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(0, -0.3, 0),
-    new THREE.Vector3(0.25, 4.2, 0.15),
-    new THREE.Vector3(-0.18, 9.0, -0.2),
-    new THREE.Vector3(0.08, 13.6, 0.05),
+    new THREE.Vector3(0, -0.35, 0),
+    new THREE.Vector3(0.22, 4.4, 0.14),
+    new THREE.Vector3(-0.16, 9.2, -0.18),
+    new THREE.Vector3(0.06, 13.8, 0.04),
   ]);
-  const trunk = normalizeForMerge(new THREE.TubeGeometry(curve, 12, 0.36, 7, false));
-  // Taper trunk upward
-  const tPos = trunk.attributes.position as THREE.BufferAttribute;
+  const stem = normalizeForMerge(new THREE.TubeGeometry(curve, 12, 0.34, 8, false));
+  const tPos = stem.attributes.position as THREE.BufferAttribute;
   for (let i = 0; i < tPos.count; i++) {
     const y = tPos.getY(i);
-    const center = curve.getPoint(THREE.MathUtils.clamp(y / 13.6, 0, 1));
-    const taper = THREE.MathUtils.lerp(1.45, 0.34, THREE.MathUtils.clamp(y / 13.6, 0, 1));
+    const t = THREE.MathUtils.clamp(y / 13.8, 0, 1);
+    const center = curve.getPoint(t);
+    const taper = THREE.MathUtils.lerp(1.48, 0.28, t);
     tPos.setX(i, center.x + (tPos.getX(i) - center.x) * taper);
     tPos.setZ(i, center.z + (tPos.getZ(i) - center.z) * taper);
   }
-  trunk.computeVertexNormals();
+  stem.computeVertexNormals();
+  trunkParts.push(stem);
 
-  // Tiered umbrella-like needle clusters along the upper trunk
-  const parts: THREE.BufferGeometry[] = [];
+  const foliageParts: THREE.BufferGeometry[] = [];
   const tiers = [
-    { y: 7.4, rad: 3.1, n: 6, h: 0.72 },
-    { y: 9.6, rad: 2.7, n: 6, h: 0.68 },
-    { y: 11.4, rad: 2.25, n: 5, h: 0.62 },
-    { y: 12.9, rad: 1.65, n: 5, h: 0.56 },
-    { y: 13.9, rad: 1.25, n: 1, h: 0.9 },
+    { y: 7.4, rad: 3.3, n: 6, card: 2.5 },
+    { y: 9.5, rad: 2.85, n: 6, card: 2.3 },
+    { y: 11.4, rad: 2.25, n: 5, card: 2.0 },
+    { y: 12.9, rad: 1.55, n: 4, card: 1.75 },
   ];
+
   for (const tier of tiers) {
+    const stemPt = curve.getPoint(THREE.MathUtils.clamp(tier.y / 13.8, 0, 1));
     for (let j = 0; j < tier.n; j++) {
-      const ang = (j / tier.n) * Math.PI * 2 + tier.y * 0.45;
-      const dist = tier.n === 1 ? 0 : tier.rad * 0.72;
-      const tuft = new THREE.IcosahedronGeometry(tier.n === 1 ? tier.rad : 1.15, 0);
-      tuft.scale(1.25, tier.h * 0.58, 1.0);
-      tuft.rotateY(ang);
-      tuft.rotateZ(tier.n === 1 ? 0 : 0.14);
-      tuft.translate(Math.cos(ang) * dist, tier.y, Math.sin(ang) * dist);
-      parts.push(normalizeForMerge(tuft));
-      tuft.dispose();
+      const ang = (j / tier.n) * Math.PI * 2 + tier.y * 0.6;
+      const tip = new THREE.Vector3(
+        stemPt.x + Math.cos(ang) * tier.rad,
+        tier.y + 0.55 + (rand() - 0.5) * 0.25,
+        stemPt.z + Math.sin(ang) * tier.rad
+      );
+      const mid = new THREE.Vector3(
+        stemPt.x + Math.cos(ang) * tier.rad * 0.55,
+        tier.y - 0.28,
+        stemPt.z + Math.sin(ang) * tier.rad * 0.55
+      );
+      const armCurve = new THREE.CatmullRomCurve3([stemPt.clone(), mid, tip]);
+      trunkParts.push(normalizeForMerge(new THREE.TubeGeometry(armCurve, 5, 0.09, 5, false)));
+
+      // Tip spiky alpha-cutout pine needle cluster
+      foliageParts.push(...createFoliageCardCluster(tip, tier.card, 4, rand, 0.22));
+      // Mid-branch needle cluster for natural fullness
+      foliageParts.push(...createFoliageCardCluster(mid.clone().add(new THREE.Vector3(0, 0.22, 0)), tier.card * 0.72, 2, rand, 0.16));
     }
   }
-  const foliage = mergeGeometries(parts, false)!;
-  parts.forEach((p) => p.dispose());
+  // Crown apex needle spray
+  foliageParts.push(...createFoliageCardCluster(new THREE.Vector3(0.06, 13.9, 0.04), 2.5, 5, rand, 0.25));
+
+  const trunk = mergeGeometries(trunkParts, false)!;
+  const foliage = mergeGeometries(foliageParts, false)!;
+  trunkParts.forEach((p) => p.dispose());
+  foliageParts.forEach((p) => p.dispose());
   return { trunk, foliage };
 }
 
-/** 2. Ancient Broadleaf / Ginkgo Giant: buttressed forked boughs + irregular sunlit canopy domes */
+/** 2. Ancient Ginkgo / Broadleaf Giant: buttressed forked limbs + layered fan-leaf alpha cards */
 function buildBroadleafGeos(): { trunk: THREE.BufferGeometry; foliage: THREE.BufferGeometry } {
+  const rand = seededRand(2233);
   const trunkParts: THREE.BufferGeometry[] = [];
   const baseCurve = new THREE.CatmullRomCurve3([
     new THREE.Vector3(0, -0.35, 0),
     new THREE.Vector3(-0.22, 2.2, 0.18),
-    new THREE.Vector3(0.15, 4.6, -0.1),
+    new THREE.Vector3(0.14, 4.6, -0.1),
   ]);
-  const mainStem = normalizeForMerge(new THREE.TubeGeometry(baseCurve, 8, 0.52, 7, false));
+  const mainStem = normalizeForMerge(new THREE.TubeGeometry(baseCurve, 8, 0.5, 8, false));
   trunkParts.push(mainStem);
 
-  // Flared buttress roots
-  for (let r = 0; r < 4; r++) {
-    const a = (r / 4) * Math.PI * 2 + 0.3;
+  for (let r = 0; r < 5; r++) {
+    const a = (r / 5) * Math.PI * 2 + 0.25;
     const rootCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(Math.cos(a) * 0.35, 1.7, Math.sin(a) * 0.35),
-      new THREE.Vector3(Math.cos(a) * 0.9, 0.5, Math.sin(a) * 0.9),
-      new THREE.Vector3(Math.cos(a) * 1.4, -0.4, Math.sin(a) * 1.4),
+      new THREE.Vector3(Math.cos(a) * 0.35, 1.85, Math.sin(a) * 0.35),
+      new THREE.Vector3(Math.cos(a) * 0.92, 0.55, Math.sin(a) * 0.92),
+      new THREE.Vector3(Math.cos(a) * 1.45, -0.4, Math.sin(a) * 1.45),
     ]);
-    trunkParts.push(normalizeForMerge(new THREE.TubeGeometry(rootCurve, 5, 0.2, 5, false)));
+    trunkParts.push(normalizeForMerge(new THREE.TubeGeometry(rootCurve, 5, 0.18, 5, false)));
   }
 
-  // Asymmetric forked limbs
   const limbTargets = [
-    new THREE.Vector3(2.8, 7.6, 1.6),
-    new THREE.Vector3(-2.6, 8.2, 1.3),
-    new THREE.Vector3(0.6, 8.9, -2.5),
-    new THREE.Vector3(-1.1, 9.4, -0.4),
+    new THREE.Vector3(3.1, 7.6, 1.8),
+    new THREE.Vector3(-2.9, 8.2, 1.4),
+    new THREE.Vector3(0.9, 8.9, -2.8),
+    new THREE.Vector3(-1.4, 9.5, -0.4),
+    new THREE.Vector3(1.6, 7.2, -1.8),
+    new THREE.Vector3(-1.8, 6.8, -2.1),
   ];
   const foliageParts: THREE.BufferGeometry[] = [];
   for (let i = 0; i < limbTargets.length; i++) {
     const end = limbTargets[i];
-    const mid = new THREE.Vector3(end.x * 0.45, 5.8 + i * 0.25, end.z * 0.45);
-    const lCurve = new THREE.CatmullRomCurve3([new THREE.Vector3(0.1, 4.2, -0.1), mid, end]);
-    trunkParts.push(normalizeForMerge(new THREE.TubeGeometry(lCurve, 6, 0.22, 6, false)));
+    const mid = new THREE.Vector3(end.x * 0.5, 5.7 + i * 0.18, end.z * 0.5);
+    const lCurve = new THREE.CatmullRomCurve3([new THREE.Vector3(0.1, 4.3, -0.1), mid, end]);
+    trunkParts.push(normalizeForMerge(new THREE.TubeGeometry(lCurve, 6, 0.19, 6, false)));
 
-    const crown = new THREE.IcosahedronGeometry(2.1 + (i % 2) * 0.4, 1);
-    crown.scale(1.25, 0.66, 1.15);
-    crown.translate(end.x, end.y + 0.5, end.z);
-    foliageParts.push(normalizeForMerge(crown));
-    crown.dispose();
+    // Sub-fork twigs radiating off each main limb
+    const twig = end.clone().add(new THREE.Vector3((rand() - 0.5) * 2.2, 0.8 + rand() * 0.8, (rand() - 0.5) * 2.2));
+    trunkParts.push(
+      normalizeForMerge(new THREE.TubeGeometry(new THREE.CatmullRomCurve3([mid, end, twig]), 4, 0.08, 5, false))
+    );
 
-    const subCrown = new THREE.IcosahedronGeometry(1.45, 0);
-    subCrown.scale(1.15, 0.62, 1.1);
-    subCrown.translate(end.x * 0.78 + (i % 2 === 0 ? 1.1 : -0.9), end.y - 0.35, end.z * 0.8 + 0.6);
-    foliageParts.push(normalizeForMerge(subCrown));
-    subCrown.dispose();
+    foliageParts.push(...createFoliageCardCluster(end, 3.25, 6, rand, 0.4));
+    foliageParts.push(...createFoliageCardCluster(twig, 2.55, 4, rand, 0.3));
   }
 
   const trunk = mergeGeometries(trunkParts, false)!;
@@ -173,33 +220,34 @@ function buildBroadleafGeos(): { trunk: THREE.BufferGeometry; foliage: THREE.Buf
   return { trunk, foliage };
 }
 
-/** 3. Prehistoric Cycad Palm: chunky fibrous curved trunk + arching serrated frond rosette */
+/** 3. Prehistoric Cycad Palm: chunky fibrous curved trunk + serrated alpha-cutout fern frond rosette */
 function buildCycadGeos(): { trunk: THREE.BufferGeometry; foliage: THREE.BufferGeometry } {
   const curve = new THREE.CatmullRomCurve3([
     new THREE.Vector3(0, -0.25, 0),
-    new THREE.Vector3(0.15, 1.1, 0.1),
-    new THREE.Vector3(-0.08, 2.35, 0.02),
+    new THREE.Vector3(0.14, 1.1, 0.08),
+    new THREE.Vector3(-0.08, 2.38, 0.02),
   ]);
-  const trunk = normalizeForMerge(new THREE.TubeGeometry(curve, 8, 0.38, 8, false));
+  const trunk = normalizeForMerge(new THREE.TubeGeometry(curve, 8, 0.36, 8, false));
 
-  // Build individual arching palm fronds using extruded/curved tapered ribbons
   const fronds: THREE.BufferGeometry[] = [];
-  const frondCount = 11;
+  const frondCount = 13;
   for (let i = 0; i < frondCount; i++) {
     const yaw = (i / frondCount) * Math.PI * 2 + (i % 2) * 0.14;
     const pitch = i % 2 === 0 ? 0.36 : 0.72;
-    const len = i % 2 === 0 ? 2.55 : 2.15;
+    const len = i % 2 === 0 ? 2.75 : 2.25;
 
-    const fGeo = new THREE.PlaneGeometry(0.68, len, 2, 6);
+    const fGeo = new THREE.PlaneGeometry(1.15, len, 2, 6);
     const pos = fGeo.attributes.position as THREE.BufferAttribute;
+    const uv = fGeo.attributes.uv as THREE.BufferAttribute;
     for (let v = 0; v < pos.count; v++) {
       const px = pos.getX(v);
-      const py = pos.getY(v) + len * 0.5; // 0..len
+      const py = pos.getY(v) + len * 0.5;
       const t = py / len;
-      const widthScale = Math.sin(t * Math.PI * 0.96) * (1 - t * 0.18);
-      const droop = -t * t * 1.15;
-      const curl = Math.abs(px) * 0.22; // V-shaped leaflet ridge
-      pos.setXYZ(v, px * widthScale, droop + curl + t * pitch * 1.9, py);
+      const droop = -t * t * 1.18;
+      const vFold = Math.abs(px) * 0.16;
+      pos.setXYZ(v, px, droop + vFold + t * pitch * 1.85, py);
+      // Map UV correctly so stem starts at base (v=0) and tip reaches top (v=1)
+      uv.setY(v, t);
     }
     fGeo.rotateY(yaw);
     fGeo.translate(-0.08, 2.32, 0.02);
@@ -212,78 +260,89 @@ function buildCycadGeos(): { trunk: THREE.BufferGeometry; foliage: THREE.BufferG
   return { trunk, foliage };
 }
 
-/** 4. Bald Cypress / Swamp Tree: flared fluted swamp base + wispy layered horizontal boughs */
+/** 4. Bald Cypress / Swamp Tree: fluted knees + layered horizontal limbs draped with feathery needle curtains */
 function buildCypressGeos(): { trunk: THREE.BufferGeometry; foliage: THREE.BufferGeometry } {
+  const rand = seededRand(3344);
   const parts: THREE.BufferGeometry[] = [];
   const stemCurve = new THREE.CatmullRomCurve3([
     new THREE.Vector3(0, -0.5, 0),
     new THREE.Vector3(0.18, 3.4, -0.15),
     new THREE.Vector3(-0.1, 7.6, 0.12),
-    new THREE.Vector3(0.05, 11.2, -0.05),
+    new THREE.Vector3(0.05, 11.4, -0.05),
   ]);
-  const stem = normalizeForMerge(new THREE.TubeGeometry(stemCurve, 10, 0.42, 8, false));
+  const stem = normalizeForMerge(new THREE.TubeGeometry(stemCurve, 10, 0.4, 8, false));
   const sp = stem.attributes.position as THREE.BufferAttribute;
   for (let i = 0; i < sp.count; i++) {
     const y = sp.getY(i);
-    const t = THREE.MathUtils.clamp((y + 0.5) / 11.7, 0, 1);
+    const t = THREE.MathUtils.clamp((y + 0.5) / 11.9, 0, 1);
     const c = stemCurve.getPoint(t);
-    const flare = t < 0.22 ? 1 + (0.22 - t) * 4.5 : THREE.MathUtils.lerp(1.0, 0.26, t);
+    const flare = t < 0.22 ? 1 + (0.22 - t) * 4.2 : THREE.MathUtils.lerp(1.0, 0.24, t);
     sp.setX(i, c.x + (sp.getX(i) - c.x) * flare);
     sp.setZ(i, c.z + (sp.getZ(i) - c.z) * flare);
   }
   stem.computeVertexNormals();
   parts.push(stem);
 
-  // Cypress knees poking out around flooded base
   for (let k = 0; k < 5; k++) {
     const a = (k / 5) * Math.PI * 2 + 0.5;
     const d = 1.25 + (k % 2) * 0.45;
-    const knee = new THREE.ConeGeometry(0.16, 1.05 + (k % 3) * 0.25, 5);
-    knee.translate(Math.cos(a) * d, 0.25, Math.sin(a) * d);
+    const knee = new THREE.ConeGeometry(0.15, 0.95 + (k % 3) * 0.22, 5);
+    knee.translate(Math.cos(a) * d, 0.22, Math.sin(a) * d);
     parts.push(normalizeForMerge(knee));
     knee.dispose();
   }
-  const trunk = mergeGeometries(parts, false)!;
-  parts.forEach((p) => p.dispose());
 
-  // Organic irregular drooping canopy clusters
+  // Hanging feathery alpha-cutout needle curtains draped off real lateral limbs
   const fParts: THREE.BufferGeometry[] = [];
-  for (let i = 0; i < 9; i++) {
-    const ang = (i / 9) * Math.PI * 2 + i * 0.5;
-    const h = 6.0 + (i % 4) * 1.15 + Math.floor(i / 4) * 0.8;
-    const pad = new THREE.IcosahedronGeometry(1.15 + (i % 3) * 0.38, 1);
-    const pp = pad.attributes.position as THREE.BufferAttribute;
-    for (let v = 0; v < pp.count; v++) {
-      const vx = pp.getX(v), vy = pp.getY(v), vz = pp.getZ(v);
-      const j = 0.82 + fbm2(vx * 1.7 + i * 3.1, vz * 1.7 + vy * 1.1, 2) * 0.35;
-      pp.setXYZ(v, vx * 1.38 * j, vy * 0.52 * j, vz * 1.25 * j);
+  for (let i = 0; i < 8; i++) {
+    const ang = (i / 8) * Math.PI * 2 + i * 0.4;
+    const h = 5.4 + i * 0.72;
+    const stemPt = stemCurve.getPoint(THREE.MathUtils.clamp((h + 0.5) / 11.9, 0, 1));
+    const reach = (1 - i / 11) * 3.1 + 0.85;
+    const tip = new THREE.Vector3(stemPt.x + Math.cos(ang) * reach, h + 0.15, stemPt.z + Math.sin(ang) * reach);
+    parts.push(
+      normalizeForMerge(new THREE.TubeGeometry(new THREE.CatmullRomCurve3([stemPt, tip]), 4, 0.1, 5, false))
+    );
+
+    // Pair of intersecting hanging weeping curtain cards along each branch
+    for (let cIdx = 0; cIdx < 2; cIdx++) {
+      const curtain = new THREE.PlaneGeometry(2.65, 2.35, 2, 2);
+      curtain.translate(0, -1.05, 0);
+      curtain.rotateY(ang + (cIdx === 0 ? 0.35 : -0.85) + (rand() - 0.5) * 0.3);
+      curtain.translate(
+        THREE.MathUtils.lerp(stemPt.x, tip.x, 0.65),
+        h + 0.1,
+        THREE.MathUtils.lerp(stemPt.z, tip.z, 0.65)
+      );
+      fParts.push(normalizeForMerge(curtain));
+      curtain.dispose();
     }
-    pad.computeVertexNormals();
-    pad.translate(Math.cos(ang) * (i === 8 ? 0 : 1.05 + (i % 2) * 0.55), h, Math.sin(ang) * (i === 8 ? 0 : 1.05 + (i % 2) * 0.55));
-    fParts.push(normalizeForMerge(pad));
-    pad.dispose();
   }
+
+  const trunk = mergeGeometries(parts, false)!;
   const foliage = mergeGeometries(fParts, false)!;
+  parts.forEach((p) => p.dispose());
   fParts.forEach((p) => p.dispose());
   return { trunk, foliage };
 }
 
-/** 5. Ground Fern Cluster */
+/** 5. Ground Fern Cluster with crisp serrated alpha-cutout pinnae */
 function buildFernGeo(): THREE.BufferGeometry {
   const fronds: THREE.BufferGeometry[] = [];
-  const n = 7;
+  const n = 8;
   for (let i = 0; i < n; i++) {
-    const yaw = (i / n) * Math.PI * 2 + (i % 2) * 0.2;
-    const len = 1.25 + (i % 3) * 0.28;
-    const g = new THREE.PlaneGeometry(0.55, len, 2, 5);
+    const yaw = (i / n) * Math.PI * 2 + (i % 2) * 0.18;
+    const len = 1.45 + (i % 3) * 0.32;
+    const g = new THREE.PlaneGeometry(0.95, len, 2, 5);
     const pos = g.attributes.position as THREE.BufferAttribute;
+    const uv = g.attributes.uv as THREE.BufferAttribute;
     for (let v = 0; v < pos.count; v++) {
       const px = pos.getX(v);
       const py = pos.getY(v) + len * 0.5;
       const t = py / len;
-      const w = Math.sin(t * Math.PI * 0.98) * (1 - t * 0.25);
-      const y = t * 0.85 - t * t * 0.68;
-      pos.setXYZ(v, px * w, y + Math.abs(px) * 0.1, py);
+      const y = t * 0.92 - t * t * 0.72;
+      pos.setXYZ(v, px, y + Math.abs(px) * 0.08, py);
+      uv.setY(v, t);
     }
     g.rotateY(yaw);
     g.computeVertexNormals();
@@ -295,20 +354,20 @@ function buildFernGeo(): THREE.BufferGeometry {
   return merged;
 }
 
-/** 6. Wind-swaying grass tuft (crossed curved blades) */
+/** 6. Organic tapered grass tuft */
 function buildGrassTuftGeo(): THREE.BufferGeometry {
   const blades: THREE.BufferGeometry[] = [];
-  for (let i = 0; i < 4; i++) {
-    const g = new THREE.PlaneGeometry(0.18, 0.85, 1, 3);
+  for (let i = 0; i < 5; i++) {
+    const g = new THREE.PlaneGeometry(0.14, 0.85, 1, 3);
     const pos = g.attributes.position as THREE.BufferAttribute;
     for (let v = 0; v < pos.count; v++) {
       const y = pos.getY(v) + 0.425;
       const t = y / 0.85;
-      pos.setX(v, pos.getX(v) * (1 - t * 0.82) + t * t * 0.08);
+      pos.setX(v, pos.getX(v) * (1 - t * 0.88) + t * t * 0.12);
       pos.setY(v, y);
     }
-    g.rotateY((i / 4) * Math.PI + (i % 2) * 0.35);
-    g.translate((i - 1.5) * 0.12, 0, ((i % 2) - 0.5) * 0.18);
+    g.rotateY((i / 5) * Math.PI + (i % 2) * 0.4);
+    g.translate((i - 2) * 0.1, 0, ((i % 2) - 0.5) * 0.16);
     g.computeVertexNormals();
     blades.push(normalizeForMerge(g));
     g.dispose();
@@ -320,27 +379,27 @@ function buildGrassTuftGeo(): THREE.BufferGeometry {
 
 /** 7. Stratified angular basalt boulder */
 function buildBoulderGeo(seed: number): THREE.BufferGeometry {
-  const g = new THREE.DodecahedronGeometry(1.0, 1);
+  const g = new THREE.DodecahedronGeometry(1.0, 2);
   const pos = g.attributes.position as THREE.BufferAttribute;
   for (let i = 0; i < pos.count; i++) {
     const vx = pos.getX(i);
     const vy = pos.getY(i);
     const vz = pos.getZ(i);
-    const n = fbm2(vx * 2.1 + seed, vz * 2.1 - vy * 1.4, 2);
-    const scale = 0.86 + n * 0.28;
-    // Slightly flatten bottom & stratify top
-    pos.setXYZ(i, vx * scale * 1.15, (vy > 0 ? vy * 0.78 : vy * 0.58) * scale, vz * scale);
+    const n = fbm2(vx * 2.1 + seed, vz * 2.1 - vy * 1.4, 3);
+    const strata = Math.sin(vy * 5.0 + seed) * 0.08;
+    const scale = 0.86 + n * 0.28 + strata;
+    pos.setXYZ(i, vx * scale * 1.15, (vy > 0 ? vy * 0.78 : vy * 0.56) * scale, vz * scale);
   }
   g.computeVertexNormals();
   return g;
 }
 
-/** Add smooth wind sway vertex shader to foliage & grass materials while keeping full PBR shadows */
 function applyWindSway(
   mat: THREE.MeshStandardMaterial,
   strength: number,
   heightScale: number,
-  windUniforms: Array<{ value: number }>
+  windUniforms: Array<{ value: number }>,
+  cacheKey: string
 ): void {
   const uTime = { value: 0 };
   windUniforms.push(uTime);
@@ -362,7 +421,27 @@ function applyWindSway(
         `
       );
   };
-  mat.customProgramCacheKey = () => `primal-wind-${strength}-${heightScale}`;
+  mat.customProgramCacheKey = () => cacheKey;
+}
+
+function makeAlphaFoliageMat(
+  map: THREE.CanvasTexture,
+  strength: number,
+  heightScale: number,
+  windUniforms: Array<{ value: number }>,
+  cacheKey: string
+): THREE.MeshStandardMaterial {
+  const mat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    map,
+    alphaTest: 0.42,
+    side: THREE.DoubleSide,
+    roughness: 0.94,
+    metalness: 0.0,
+    envMapIntensity: 0.12, // Eliminates any glossy glass-ball reflections!
+  });
+  applyWindSway(mat, strength, heightScale, windUniforms, cacheKey);
+  return mat;
 }
 
 export function buildPrehistoricFlora(textures: ProceduralTexturePack): FloraWorldHandles {
@@ -376,66 +455,33 @@ export function buildPrehistoricFlora(textures: ProceduralTexturePack): FloraWor
     color: 0xffffff,
     map: textures.barkMap,
     bumpMap: textures.barkBump,
-    bumpScale: 0.18,
-    roughness: 0.92,
+    bumpScale: 0.22,
+    roughness: 0.95,
     metalness: 0.0,
+    envMapIntensity: 0.12,
   });
 
-  const araucariaLeafMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    roughness: 0.78,
-    metalness: 0.02,
-    flatShading: true,
-  });
-  applyWindSway(araucariaLeafMat, 0.14, 14.0, windTimeUniforms);
-
-  const broadleafLeafMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    roughness: 0.74,
-    metalness: 0.02,
-    flatShading: true,
-  });
-  applyWindSway(broadleafLeafMat, 0.18, 10.0, windTimeUniforms);
-
-  const cycadLeafMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    roughness: 0.65,
-    metalness: 0.03,
-    side: THREE.DoubleSide,
-  });
-  applyWindSway(cycadLeafMat, 0.16, 3.0, windTimeUniforms);
-
-  const cypressLeafMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    roughness: 0.82,
-    metalness: 0.02,
-    flatShading: true,
-  });
-  applyWindSway(cypressLeafMat, 0.16, 11.0, windTimeUniforms);
-
-  const fernMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    roughness: 0.68,
-    metalness: 0.02,
-    side: THREE.DoubleSide,
-  });
-  applyWindSway(fernMat, 0.18, 1.2, windTimeUniforms);
+  const araucariaLeafMat = makeAlphaFoliageMat(textures.leafAraucaria, 0.12, 14.0, windTimeUniforms, 'primal-leaf-ara-v2');
+  const broadleafLeafMat = makeAlphaFoliageMat(textures.leafBroadleaf, 0.16, 10.0, windTimeUniforms, 'primal-leaf-broad-v2');
+  const cypressLeafMat = makeAlphaFoliageMat(textures.leafCypress, 0.18, 11.0, windTimeUniforms, 'primal-leaf-cyp-v2');
+  const fernLeafMat = makeAlphaFoliageMat(textures.leafFern, 0.16, 2.2, windTimeUniforms, 'primal-leaf-fern-v2');
 
   const grassMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
-    roughness: 0.78,
+    roughness: 0.95,
     metalness: 0.0,
+    envMapIntensity: 0.1,
     side: THREE.DoubleSide,
   });
-  applyWindSway(grassMat, 0.22, 0.85, windTimeUniforms);
+  applyWindSway(grassMat, 0.2, 0.85, windTimeUniforms, 'primal-grass-v2');
 
   const rockMat = new THREE.MeshStandardMaterial({
-    color: 0x6f685c,
+    color: 0x625b4f,
     bumpMap: textures.rockBump,
-    bumpScale: 0.25,
-    roughness: 0.94,
-    metalness: 0.04,
-    flatShading: true,
+    bumpScale: 0.3,
+    roughness: 0.96,
+    metalness: 0.02,
+    envMapIntensity: 0.18,
   });
 
   const araGeos = buildAraucariaGeos();
@@ -458,15 +504,13 @@ export function buildPrehistoricFlora(textures: ProceduralTexturePack): FloraWor
 
   const dummy = new THREE.Object3D();
 
-  // Keep player spawn clearing (0, 16) and wide dramatic sightline across riverbank clear!
   const isClearSightline = (x: number, z: number): boolean => {
     if (Math.hypot(x - 0, z - 16) < 15.5) return true;
     if (Math.abs(x) < 17 && z > -10 && z < 20) return true;
     return false;
   };
 
-  // Scatter diverse trees organically by biome (cypress near river, araucaria on ridges, broadleaf in groves)
-  for (let i = 0; i < 420; i++) {
+  for (let i = 0; i < 400; i++) {
     const angle = rand() * Math.PI * 2;
     const rad = 10 + Math.pow(rand(), 0.72) * (PLAYABLE_RADIUS + 20);
     const x = Math.cos(angle) * rad;
@@ -478,19 +522,16 @@ export function buildPrehistoricFlora(textures: ProceduralTexturePack): FloraWor
     const river = getRiverFactor(x, z);
     if (slope > 0.27) continue;
 
-    // Grove clumping via fBM
     const grove = fbm2(x * 0.045, z * 0.045, 2);
     if (grove < -0.32 && rad < PLAYABLE_RADIUS - 8) continue;
-
-    // Prevent dense trunk overlap
-    if (obstacles.some((o) => Math.hypot(o.x - x, o.z - z) < o.radius + 3.2)) continue;
+    if (obstacles.some((o) => Math.hypot(o.x - x, o.z - z) < o.radius + 3.4)) continue;
 
     const yaw = rand() * Math.PI * 2;
-    const leanX = (rand() - 0.5) * 0.1;
-    const leanZ = (rand() - 0.5) * 0.1;
+    const leanX = (rand() - 0.5) * 0.08;
+    const leanZ = (rand() - 0.5) * 0.08;
     const scale = 0.8 + rand() * 0.58;
 
-    dummy.position.set(x, y - 0.12, z);
+    dummy.position.set(x, y - 0.14, z);
     dummy.rotation.set(leanX, yaw, leanZ);
     dummy.scale.set(scale * (0.92 + rand() * 0.16), scale * (0.88 + rand() * 0.24), scale * (0.92 + rand() * 0.16));
     dummy.updateMatrix();
@@ -523,7 +564,6 @@ export function buildPrehistoricFlora(textures: ProceduralTexturePack): FloraWor
     }
   }
 
-  // Stratified boulders & dramatic rock outcrops framing the caldera
   for (let i = 0; i < 110; i++) {
     const angle = rand() * Math.PI * 2;
     const rad = i < 45 ? 16 + rand() * (PLAYABLE_RADIUS - 20) : PLAYABLE_RADIUS - 6 + rand() * 24;
@@ -544,7 +584,6 @@ export function buildPrehistoricFlora(textures: ProceduralTexturePack): FloraWor
     }
   }
 
-  // Fallen mossy logs for rich ground storytelling
   const logGeo = new THREE.CylinderGeometry(0.32, 0.42, 6.2, 8);
   logGeo.rotateZ(Math.PI / 2);
   const logMats: THREE.Matrix4[] = [];
@@ -563,7 +602,6 @@ export function buildPrehistoricFlora(textures: ProceduralTexturePack): FloraWor
     logMats.push(dummy.matrix.clone());
   }
 
-  // Lush ground ferns near trees and riverbanks
   for (let i = 0; i < 420; i++) {
     const a = rand() * Math.PI * 2;
     const r = 4 + Math.pow(rand(), 0.78) * (PLAYABLE_RADIUS - 4);
@@ -571,18 +609,16 @@ export function buildPrehistoricFlora(textures: ProceduralTexturePack): FloraWor
     const z = Math.sin(a) * r;
     const y = getTerrainHeight(x, z);
     if (y < WATER_LEVEL + 0.12 || getTerrainSlope(x, z) > 0.28) continue;
-    // Slight thinning right inside soft mudflat so footprints stay super clear!
     if (getRiverFactor(x, z) > 0.55 && rand() < 0.72) continue;
 
-    const s = 0.7 + rand() * 1.15;
-    dummy.position.set(x, y - 0.06, z);
+    const s = 0.72 + rand() * 1.1;
+    dummy.position.set(x, y - 0.05, z);
     dummy.rotation.set(0, rand() * Math.PI * 2, 0);
     dummy.scale.set(s, s * (0.8 + rand() * 0.4), s);
     dummy.updateMatrix();
     fernMats.push(dummy.matrix.clone());
   }
 
-  // Wind-swaying prehistoric grass tufts across meadows
   for (let i = 0; i < 1100; i++) {
     const a = rand() * Math.PI * 2;
     const r = 3 + Math.pow(rand(), 0.75) * (PLAYABLE_RADIUS - 6);
@@ -590,7 +626,6 @@ export function buildPrehistoricFlora(textures: ProceduralTexturePack): FloraWor
     const z = Math.sin(a) * r;
     const y = getTerrainHeight(x, z);
     if (y < WATER_LEVEL + 0.35 || getTerrainSlope(x, z) > 0.22) continue;
-    // Leave bare mudflat banks exposed so footprints shine dramatically!
     if (getRiverFactor(x, z) > 0.35) continue;
 
     const s = 0.8 + rand() * 0.9;
@@ -617,7 +652,6 @@ export function buildPrehistoricFlora(textures: ProceduralTexturePack): FloraWor
       mesh.setMatrixAt(i, mats[i]);
       const baseHex = palette[Math.floor(rand() * palette.length)];
       col.setHex(baseHex);
-      // Organic ±12% lightness variation so nothing looks cloned
       const jitter = 0.88 + rand() * 0.24;
       col.multiplyScalar(jitter);
       mesh.setColorAt(i, col);
@@ -632,34 +666,34 @@ export function buildPrehistoricFlora(textures: ProceduralTexturePack): FloraWor
   };
 
   addInstanced(araGeos.trunk, barkMat, araMats, [0xffffff, 0xded3c1, 0xc9b9a3], true);
-  addInstanced(araGeos.foliage, araucariaLeafMat, araMats, [0x26442f, 0x2f4f32, 0x1f3a29, 0x355736], true);
+  addInstanced(araGeos.foliage, araucariaLeafMat, araMats, [0xffffff, 0xd8e8d4, 0xc4d8be, 0xeef5e2], true);
 
   addInstanced(broadGeos.trunk, barkMat, broadMats, [0xffffff, 0xd8cdb8, 0xcab89d], true);
-  addInstanced(broadGeos.foliage, broadleafLeafMat, broadMats, [0x4c6829, 0x627428, 0x3e5c2b, 0x7a7d2b, 0x526b32], true);
+  addInstanced(broadGeos.foliage, broadleafLeafMat, broadMats, [0xffffff, 0xe6e0a8, 0xcde0b4, 0xf2df9e, 0xd4e2be], true);
 
   addInstanced(cycadGeos.trunk, barkMat, cycadMats, [0xd4c0a4, 0xc4aa89, 0xb89f80], true);
-  addInstanced(cycadGeos.foliage, cycadLeafMat, cycadMats, [0x3c6b2d, 0x4c7c32, 0x2e5b27, 0x588235], true);
+  addInstanced(cycadGeos.foliage, fernLeafMat, cycadMats, [0xffffff, 0xd6e8b8, 0xbfdaa8], true);
 
   addInstanced(cypGeos.trunk, barkMat, cypMats, [0xd1c7b8, 0xbfb4a3], true);
-  addInstanced(cypGeos.foliage, cypressLeafMat, cypMats, [0x5d6e35, 0x7a652d, 0x4b5f31, 0x8b6c30], true);
+  addInstanced(cypGeos.foliage, cypressLeafMat, cypMats, [0xffffff, 0xe8d9a8, 0xcfdba8, 0xdec896], true);
 
   addInstanced(logGeo, barkMat, logMats, [0x9e8c72, 0x84765e, 0x736c52], true);
-  addInstanced(fernGeo, fernMat, fernMats, [0x3c6f2e, 0x4e8433, 0x2d5e26, 0x668e32], false);
-  addInstanced(grassGeo, grassMat, grassMats, [0x597329, 0x6d7f2c, 0x476326, 0x858435], false);
+  addInstanced(fernGeo, fernLeafMat, fernMats, [0xffffff, 0xd6e8b2, 0xb8d49c, 0xe2ebae], false);
+  addInstanced(grassGeo, grassMat, grassMats, [0x46631e, 0x5c7224, 0x354f1a, 0x707428], false);
 
   addInstanced(boulderGeoA, rockMat, rockAMats, [0xffffff, 0xe0d8cb, 0xc5bfb5], true);
   addInstanced(boulderGeoB, rockMat, rockBMats, [0xd4cbc0, 0xbcb5a8, 0xe6ddd0], true);
 
-  // Harvestable glowing amber-berry healing herbs across the valley
-  const herbStemMat = new THREE.MeshStandardMaterial({ color: 0x2f5e2c, roughness: 0.72 });
+  // Harvestable glowing amber-berry healing herbs
+  const herbStemMat = new THREE.MeshStandardMaterial({ color: 0x2f5e2c, roughness: 0.85, envMapIntensity: 0.15 });
   const herbGlowMat = new THREE.MeshStandardMaterial({
     color: 0xffa63d,
     emissive: 0xe66a17,
     emissiveIntensity: 1.45,
-    roughness: 0.25,
+    roughness: 0.28,
     metalness: 0.1,
   });
-  const herbLeafGeo = addColor(normalizeForMerge(new THREE.ConeGeometry(0.18, 0.72, 5)), 1, 1, 1);
+  const herbLeafGeo = new THREE.ConeGeometry(0.18, 0.72, 5);
   const herbBerryGeo = new THREE.OctahedronGeometry(0.24, 1);
 
   const herbSpots: Array<[number, number]> = [
@@ -671,7 +705,6 @@ export function buildPrehistoricFlora(textures: ProceduralTexturePack): FloraWor
     const hy = getTerrainHeight(hx, hz);
     const hg = new THREE.Group();
     hg.position.set(hx, hy, hz);
-
     for (let l = 0; l < 4; l++) {
       const leaf = new THREE.Mesh(herbLeafGeo, herbStemMat);
       const a = (l / 4) * Math.PI * 2;
@@ -679,16 +712,14 @@ export function buildPrehistoricFlora(textures: ProceduralTexturePack): FloraWor
       leaf.rotation.set(Math.sin(a) * 0.65, a, -Math.cos(a) * 0.65);
       hg.add(leaf);
     }
-
     const berry = new THREE.Mesh(herbBerryGeo, herbGlowMat);
     berry.position.y = 0.72;
     hg.add(berry);
-
     group.add(hg);
     herbs.push({ id: idx, x: hx, y: hy, z: hz, collected: false, respawnTimer: 0, mesh: hg });
   });
 
-  // Dramatic prehistoric volcanic stone arch landmark framing the northern horizon vista!
+  // Dramatic eroded volcanic basalt stone arch framing the northern horizon vista
   const archGroup = new THREE.Group();
   const archZ = -58;
   const archY = getTerrainHeight(0, archZ);
@@ -748,9 +779,8 @@ export function buildPrehistoricFlora(textures: ProceduralTexturePack): FloraWor
       barkMat.dispose();
       araucariaLeafMat.dispose();
       broadleafLeafMat.dispose();
-      cycadLeafMat.dispose();
       cypressLeafMat.dispose();
-      fernMat.dispose();
+      fernLeafMat.dispose();
       grassMat.dispose();
       rockMat.dispose();
       herbStemMat.dispose();
