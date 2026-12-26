@@ -5,16 +5,97 @@ export interface PlayerCombatInput {
   comboStep: number; // 0, 1, 2
   isHeavy: boolean;
   isJavelin: boolean;
+  isWeakSpot?: boolean;
 }
 
-export function calculatePlayerDamage(input: PlayerCombatInput): { damage: number; crit: boolean } {
+export interface WeakSpotOffset {
+  forward: number;
+  up: number;
+  radius: number;
+  labelZh: string;
+}
+
+/** Head / crest / throat anatomical weak-spot anchor in dinosaur local space (+Z forward, +Y up) */
+export function getWeakSpotOffset(species: DinoSpecies): WeakSpotOffset {
+  switch (species) {
+    case 'trex':
+      return { forward: 2.9, up: 4.35, radius: 1.55, labelZh: '頭部' };
+    case 'brachiosaurus':
+      return { forward: 3.15, up: 10.6, radius: 1.9, labelZh: '頭頸' };
+    case 'triceratops':
+      return { forward: 1.9, up: 1.95, radius: 1.25, labelZh: '頸側' };
+    case 'parasaurolophus':
+      return { forward: 1.45, up: 2.65, radius: 1.05, labelZh: '頭冠' };
+    case 'velociraptor':
+      return { forward: 1.25, up: 1.45, radius: 0.95, labelZh: '頭部' };
+  }
+}
+
+export function isWeakSpotHit(
+  species: DinoSpecies,
+  dinoX: number,
+  dinoY: number,
+  dinoZ: number,
+  dinoYaw: number,
+  hitX: number,
+  hitY: number,
+  hitZ: number,
+  extraRadius = 0.45
+): boolean {
+  const off = getWeakSpotOffset(species);
+  const wx = dinoX + Math.sin(dinoYaw) * off.forward;
+  const wy = dinoY + off.up;
+  const wz = dinoZ + Math.cos(dinoYaw) * off.forward;
+  const dist = Math.hypot(hitX - wx, hitY - wy, hitZ - wz);
+  return dist <= off.radius + extraRadius;
+}
+
+export function calculatePlayerDamage(input: PlayerCombatInput): {
+  damage: number;
+  crit: boolean;
+  weakSpot: boolean;
+} {
   const comboMult = input.comboStep === 2 ? 1.55 : input.comboStep === 1 ? 1.2 : 1.0;
   const heavyMult = input.isHeavy ? 1.75 : 1.0;
   const javelinMult = input.isJavelin ? 1.45 : 1.0;
-  const raw = input.baseDamage * comboMult * heavyMult * javelinMult;
+  const weakSpot = Boolean(input.isWeakSpot);
+  const weakMult = weakSpot ? 1.65 : 1.0;
+  const raw = input.baseDamage * comboMult * heavyMult * javelinMult * weakMult;
   const damage = Math.round(raw);
-  const crit = input.isHeavy || input.comboStep === 2 || input.isJavelin;
-  return { damage, crit };
+  const crit = weakSpot || input.isHeavy || input.comboStep === 2 || input.isJavelin;
+  return { damage, crit, weakSpot };
+}
+
+export interface LockCandidate {
+  id: number;
+  x: number;
+  z: number;
+  isBoss: boolean;
+  hostile: boolean;
+}
+
+/** Deterministic target cycling prioritizing nearby bosses & hostile predators within lock range */
+export function selectNextLockTarget(
+  candidates: LockCandidate[],
+  currentTargetId: number | null,
+  playerX: number,
+  playerZ: number,
+  maxRange = 46
+): number | null {
+  const eligible = candidates
+    .map((c) => ({ ...c, dist: Math.hypot(c.x - playerX, c.z - playerZ) }))
+    .filter((c) => c.dist <= maxRange)
+    .sort((a, b) => {
+      const aScore = a.dist - (a.isBoss ? 14 : a.hostile ? 6 : 0);
+      const bScore = b.dist - (b.isBoss ? 14 : b.hostile ? 6 : 0);
+      return aScore - bScore;
+    });
+
+  if (eligible.length === 0) return null;
+  if (currentTargetId === null) return eligible[0].id;
+  const curIdx = eligible.findIndex((c) => c.id === currentTargetId);
+  if (curIdx === -1) return eligible[0].id;
+  return eligible[(curIdx + 1) % eligible.length].id;
 }
 
 export function applyIncomingDamage(

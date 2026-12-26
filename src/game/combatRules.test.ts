@@ -7,6 +7,9 @@ import {
   calculateScore,
   checkVictoryCondition,
   evaluateDinoAI,
+  getWeakSpotOffset,
+  isWeakSpotHit,
+  selectNextLockTarget,
 } from './combatRules';
 
 test('combo and heavy strikes scale player damage correctly', () => {
@@ -115,4 +118,46 @@ test('scoring and victory condition match apex count', () => {
   assert.equal(score, 800 + 360 + 260);
   assert.equal(checkVictoryCondition(1), false);
   assert.equal(checkVictoryCondition(0), true);
+});
+
+test('weak-spot hit detection matches species head/crest anchors', () => {
+  const trexOff = getWeakSpotOffset('trex');
+  // Facing +Z (yaw = 0), head sits at (0, 4.35, 2.9)
+  assert.equal(isWeakSpotHit('trex', 0, 0, 0, 0, 0, trexOff.up, trexOff.forward), true);
+  // Tail/hip miss should not trigger weak spot
+  assert.equal(isWeakSpotHit('trex', 0, 0, 0, 0, 0, 1.8, -2.5), false);
+
+  // Facing +X (yaw = Math.PI / 2), head rotates to (+forward, up, 0)
+  const paraOff = getWeakSpotOffset('parasaurolophus');
+  assert.equal(isWeakSpotHit('parasaurolophus', 10, 0, 5, Math.PI / 2, 10 + paraOff.forward, paraOff.up, 5), true);
+});
+
+test('weak-spot strikes apply 1.65x bonus and guarantee crit flag', () => {
+  const normal = calculatePlayerDamage({ baseDamage: 20, comboStep: 0, isHeavy: false, isJavelin: false, isWeakSpot: false });
+  const weak = calculatePlayerDamage({ baseDamage: 20, comboStep: 0, isHeavy: false, isJavelin: false, isWeakSpot: true });
+
+  assert.equal(normal.damage, 20);
+  assert.equal(normal.weakSpot, false);
+  assert.equal(weak.damage, 33);
+  assert.equal(weak.crit, true);
+  assert.equal(weak.weakSpot, true);
+});
+
+test('lock-on target selector prioritizes nearby bosses and cycles deterministically', () => {
+  const candidates = [
+    { id: 1, x: 10, z: 0, isBoss: false, hostile: false },
+    { id: 2, x: 18, z: 0, isBoss: true, hostile: true },
+    { id: 3, x: 12, z: 0, isBoss: false, hostile: true },
+    { id: 4, x: 75, z: 0, isBoss: true, hostile: true }, // out of default range
+  ];
+
+  // Scores: id2 = 18-14 = 4, id3 = 12-6 = 6, id1 = 10-0 = 10
+  const first = selectNextLockTarget(candidates, null, 0, 0);
+  assert.equal(first, 2);
+  const second = selectNextLockTarget(candidates, first, 0, 0);
+  assert.equal(second, 3);
+  const third = selectNextLockTarget(candidates, second, 0, 0);
+  assert.equal(third, 1);
+  const wrapped = selectNextLockTarget(candidates, third, 0, 0);
+  assert.equal(wrapped, 2);
 });

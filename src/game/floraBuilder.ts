@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
   PLAYABLE_RADIUS,
@@ -42,11 +43,11 @@ function seededRand(seed: number): () => number {
   };
 }
 
-function normalizeForMerge(g: THREE.BufferGeometry): THREE.BufferGeometry {
+function normalizeForMerge(g: THREE.BufferGeometry, keepColor = false): THREE.BufferGeometry {
   const nonIdx = g.index ? g.toNonIndexed() : g.clone();
   if (!nonIdx.attributes.normal) nonIdx.computeVertexNormals();
   for (const key of Object.keys(nonIdx.attributes)) {
-    if (key !== 'position' && key !== 'normal' && key !== 'uv') {
+    if (key !== 'position' && key !== 'normal' && key !== 'uv' && !(keepColor && key === 'color')) {
       nonIdx.deleteAttribute(key);
     }
   }
@@ -354,27 +355,119 @@ function buildFernGeo(): THREE.BufferGeometry {
   return merged;
 }
 
-/** 6. Organic tapered grass tuft */
+/** 6. Lush curved multi-blade meadow grass clump with baked root-to-tip linear vertex color gradient */
 function buildGrassTuftGeo(): THREE.BufferGeometry {
+  const rand = seededRand(7741);
   const blades: THREE.BufferGeometry[] = [];
-  for (let i = 0; i < 5; i++) {
-    const g = new THREE.PlaneGeometry(0.14, 0.85, 1, 3);
+  const rootCol = new THREE.Color(0.24, 0.34, 0.11);
+  const midCol = new THREE.Color(0.62, 0.78, 0.28);
+  const tipCol = new THREE.Color(1.00, 1.00, 0.52);
+  const cTmp = new THREE.Color();
+
+  const bladeCount = 9;
+  for (let i = 0; i < bladeCount; i++) {
+    const h = 0.62 + rand() * 0.42;
+    const w = 0.085 + rand() * 0.04;
+    const g = new THREE.PlaneGeometry(w, h, 1, 3);
     const pos = g.attributes.position as THREE.BufferAttribute;
+    const colors = new Float32Array(pos.count * 3);
+    const lean = 0.18 + rand() * 0.34;
+    const yaw = (i / bladeCount) * Math.PI * 2 + (rand() - 0.5) * 0.45;
+    const ox = Math.cos(yaw) * (0.04 + rand() * 0.16);
+    const oz = Math.sin(yaw) * (0.04 + rand() * 0.16);
+
     for (let v = 0; v < pos.count; v++) {
-      const y = pos.getY(v) + 0.425;
-      const t = y / 0.85;
-      pos.setX(v, pos.getX(v) * (1 - t * 0.88) + t * t * 0.12);
-      pos.setY(v, y);
+      const y = Math.max(0, pos.getY(v) + h * 0.5);
+      const t = THREE.MathUtils.clamp(y / h, 0, 1);
+      // Taper cleanly to a pointed curved blade tip (clamped so Math.pow never returns NaN!)
+      const taper = 1.0 - Math.pow(t, 1.35) * 0.92;
+      const px = pos.getX(v) * taper;
+      const bendZ = t * t * lean;
+      const bentY = y * (1.0 - t * 0.12);
+      pos.setXYZ(v, px, bentY, bendZ);
+
+      if (t < 0.5) {
+        cTmp.copy(rootCol).lerp(midCol, t * 2.0);
+      } else {
+        cTmp.copy(midCol).lerp(tipCol, (t - 0.5) * 2.0);
+      }
+      colors[v * 3] = cTmp.r;
+      colors[v * 3 + 1] = cTmp.g;
+      colors[v * 3 + 2] = cTmp.b;
     }
-    g.rotateY((i / 5) * Math.PI + (i % 2) * 0.4);
-    g.translate((i - 2) * 0.1, 0, ((i % 2) - 0.5) * 0.16);
+
+    g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    g.rotateY(yaw);
+    g.translate(ox, 0, oz);
     g.computeVertexNormals();
-    blades.push(normalizeForMerge(g));
+    blades.push(normalizeForMerge(g, true));
     g.dispose();
   }
   const merged = mergeGeometries(blades, false)!;
   blades.forEach((b) => b.dispose());
   return merged;
+}
+
+/** 6b. Tall slender riverbank reed / sedge clump for natural shoreline silhouettes */
+function buildReedClumpGeo(): THREE.BufferGeometry {
+  const rand = seededRand(8831);
+  const stalks: THREE.BufferGeometry[] = [];
+  const rootCol = new THREE.Color(0.18, 0.24, 0.08);
+  const midCol = new THREE.Color(0.46, 0.58, 0.20);
+  const tipCol = new THREE.Color(0.92, 0.80, 0.36);
+  const cTmp = new THREE.Color();
+
+  for (let i = 0; i < 8; i++) {
+    const h = 1.35 + rand() * 0.85;
+    const w = 0.075 + rand() * 0.025;
+    const g = new THREE.PlaneGeometry(w, h, 1, 4);
+    const pos = g.attributes.position as THREE.BufferAttribute;
+    const colors = new Float32Array(pos.count * 3);
+    const yaw = (i / 8) * Math.PI * 2 + (rand() - 0.5) * 0.35;
+    const arch = 0.25 + rand() * 0.45;
+    const ox = (rand() - 0.5) * 0.36;
+    const oz = (rand() - 0.5) * 0.36;
+
+    for (let v = 0; v < pos.count; v++) {
+      const y = pos.getY(v) + h * 0.5;
+      const t = y / h;
+      pos.setXYZ(v, pos.getX(v) * (1.0 - t * 0.9), y * (1.0 - t * 0.1), t * t * arch);
+      if (t < 0.55) {
+        cTmp.copy(rootCol).lerp(midCol, t / 0.55);
+      } else {
+        cTmp.copy(midCol).lerp(tipCol, (t - 0.55) / 0.45);
+      }
+      colors[v * 3] = cTmp.r;
+      colors[v * 3 + 1] = cTmp.g;
+      colors[v * 3 + 2] = cTmp.b;
+    }
+
+    g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    g.rotateY(yaw);
+    g.translate(ox, 0, oz);
+    g.computeVertexNormals();
+    stalks.push(normalizeForMerge(g, true));
+    g.dispose();
+  }
+  const merged = mergeGeometries(stalks, false)!;
+  stalks.forEach((s) => s.dispose());
+  return merged;
+}
+
+/** 6c. Smooth water-worn rounded river pebble / cobble */
+function buildPebbleGeo(seed: number): THREE.BufferGeometry {
+  const g = new THREE.IcosahedronGeometry(0.28, 2);
+  const pos = g.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    const vx = pos.getX(i);
+    const vy = pos.getY(i);
+    const vz = pos.getZ(i);
+    const n = fbm2(vx * 3.8 + seed, vz * 3.8 - vy * 2.1, 2);
+    const s = 0.88 + n * 0.18;
+    pos.setXYZ(i, vx * s * 1.28, vy * s * 0.44, vz * s * 0.96);
+  }
+  g.computeVertexNormals();
+  return g;
 }
 
 /** 7. Stratified angular basalt boulder */
@@ -444,7 +537,59 @@ function makeAlphaFoliageMat(
   return mat;
 }
 
-export function buildPrehistoricFlora(textures: ProceduralTexturePack): FloraWorldHandles {
+function applyGrassShader(
+  mat: THREE.MeshStandardMaterial,
+  strength: number,
+  heightScale: number,
+  sunDir: THREE.Vector3,
+  windUniforms: Array<{ value: number }>,
+  cacheKey: string
+): void {
+  const uTime = { value: 0 };
+  windUniforms.push(uTime);
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uWindTime = uTime;
+    shader.uniforms.uSunDir = { value: sunDir.clone().normalize() };
+    shader.vertexShader =
+      `uniform float uWindTime;\nvarying float vBladeH;\n` +
+      shader.vertexShader.replace(
+        '#include <begin_vertex>',
+        `
+        #include <begin_vertex>
+        float hMask = clamp(transformed.y / ${heightScale.toFixed(2)}, 0.0, 1.0);
+        vBladeH = hMask;
+        float phase = uWindTime * 1.45 + transformed.x * 0.5 + transformed.z * 0.35;
+        #ifdef USE_INSTANCING
+          phase += instanceMatrix[3][0] * 0.19 + instanceMatrix[3][2] * 0.25;
+        #endif
+        transformed.x += sin(phase) * ${strength.toFixed(3)} * hMask * hMask;
+        transformed.z += cos(phase * 0.78) * ${(strength * 0.65).toFixed(3)} * hMask * hMask;
+        `
+      );
+    shader.fragmentShader =
+      `uniform vec3 uSunDir;\nvarying float vBladeH;\n` +
+      shader.fragmentShader.replace(
+        '#include <opaque_fragment>',
+        `
+        // Grounded root AO + warm sunlit chlorophyll translucency in linear HDR space
+        float baseAO = mix(0.68, 1.08, vBladeH);
+        outgoingLight *= baseAO;
+        vec3 vDir = normalize(vViewPosition);
+        vec3 sunView = normalize(mat3(viewMatrix) * uSunDir);
+        float trans = pow(clamp(dot(vDir, -sunView), 0.0, 1.0), 2.2) * vBladeH;
+        outgoingLight += vec3(0.28, 0.36, 0.06) * trans * 0.65;
+        #include <opaque_fragment>
+        `
+      );
+  };
+  mat.customProgramCacheKey = () => cacheKey;
+}
+
+export function buildPrehistoricFlora(
+  textures: ProceduralTexturePack,
+  sunDirection?: THREE.Vector3
+): FloraWorldHandles {
+  const sunDir = sunDirection ? sunDirection.clone().normalize() : new THREE.Vector3(0.85, 0.48, 0.15).normalize();
   const group = new THREE.Group();
   const obstacles: FloraObstacle[] = [];
   const herbs: HerbNode[] = [];
@@ -458,7 +603,7 @@ export function buildPrehistoricFlora(textures: ProceduralTexturePack): FloraWor
     bumpScale: 0.22,
     roughness: 0.95,
     metalness: 0.0,
-    envMapIntensity: 0.12,
+    envMapIntensity: 0.14,
   });
 
   const araucariaLeafMat = makeAlphaFoliageMat(textures.leafAraucaria, 0.12, 14.0, windTimeUniforms, 'primal-leaf-ara-v2');
@@ -468,20 +613,40 @@ export function buildPrehistoricFlora(textures: ProceduralTexturePack): FloraWor
 
   const grassMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
-    roughness: 0.95,
+    vertexColors: true,
+    roughness: 0.78,
     metalness: 0.0,
-    envMapIntensity: 0.1,
+    envMapIntensity: 0.26,
     side: THREE.DoubleSide,
   });
-  applyWindSway(grassMat, 0.2, 0.85, windTimeUniforms, 'primal-grass-v2');
+  applyGrassShader(grassMat, 0.16, 0.85, sunDir, windTimeUniforms, 'primal-grass-v4');
+
+  const reedMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    vertexColors: true,
+    roughness: 0.76,
+    metalness: 0.0,
+    envMapIntensity: 0.26,
+    side: THREE.DoubleSide,
+  });
+  applyGrassShader(reedMat, 0.26, 1.85, sunDir, windTimeUniforms, 'primal-reed-v2');
 
   const rockMat = new THREE.MeshStandardMaterial({
-    color: 0x625b4f,
+    color: 0x746b5e,
     bumpMap: textures.rockBump,
-    bumpScale: 0.3,
-    roughness: 0.96,
+    bumpScale: 0.34,
+    roughness: 0.92,
     metalness: 0.02,
-    envMapIntensity: 0.18,
+    envMapIntensity: 0.24,
+  });
+
+  const pebbleMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    bumpMap: textures.rockBump,
+    bumpScale: 0.16,
+    roughness: 0.52,
+    metalness: 0.02,
+    envMapIntensity: 0.34,
   });
 
   const araGeos = buildAraucariaGeos();
@@ -490,6 +655,8 @@ export function buildPrehistoricFlora(textures: ProceduralTexturePack): FloraWor
   const cypGeos = buildCypressGeos();
   const fernGeo = buildFernGeo();
   const grassGeo = buildGrassTuftGeo();
+  const reedGeo = buildReedClumpGeo();
+  const pebbleGeo = buildPebbleGeo(3.2);
   const boulderGeoA = buildBoulderGeo(1.7);
   const boulderGeoB = buildBoulderGeo(9.4);
 
@@ -499,6 +666,8 @@ export function buildPrehistoricFlora(textures: ProceduralTexturePack): FloraWor
   const cypMats: THREE.Matrix4[] = [];
   const fernMats: THREE.Matrix4[] = [];
   const grassMats: THREE.Matrix4[] = [];
+  const reedMats: THREE.Matrix4[] = [];
+  const pebbleMats: THREE.Matrix4[] = [];
   const rockAMats: THREE.Matrix4[] = [];
   const rockBMats: THREE.Matrix4[] = [];
 
@@ -619,21 +788,66 @@ export function buildPrehistoricFlora(textures: ProceduralTexturePack): FloraWor
     fernMats.push(dummy.matrix.clone());
   }
 
-  for (let i = 0; i < 1100; i++) {
+  // Lush clustered meadow grass tufts covering hillsides and softening clearing margins
+  for (let i = 0; i < 5400; i++) {
     const a = rand() * Math.PI * 2;
-    const r = 3 + Math.pow(rand(), 0.75) * (PLAYABLE_RADIUS - 6);
+    const r = 2 + Math.pow(rand(), 0.72) * (PLAYABLE_RADIUS - 6);
     const x = Math.cos(a) * r;
     const z = Math.sin(a) * r;
     const y = getTerrainHeight(x, z);
-    if (y < WATER_LEVEL + 0.35 || getTerrainSlope(x, z) > 0.22) continue;
-    if (getRiverFactor(x, z) > 0.35) continue;
+    if (y < WATER_LEVEL + 0.14 || getTerrainSlope(x, z) > 0.25) continue;
 
-    const s = 0.8 + rand() * 0.9;
+    // Keep the immediate spawn/center camera lane readable while letting tufts creep naturally onto its edges
+    const clearingDist = Math.hypot(x, z - 14);
+    const patch = fbm2(x * 0.085 + 3.1, z * 0.085 - 5.2, 2);
+    if (clearingDist < 5.5 && rand() < 0.72) continue;
+    if (clearingDist < 9.0 && patch < 0.15 && rand() < 0.55) continue;
+    if (getRiverFactor(x, z) > 0.62 && y < WATER_LEVEL + 0.35 && rand() < 0.65) continue;
+
+    const clumpBoost = patch > 0.08 ? 1.15 : 0.84;
+    const s = (0.74 + rand() * 0.78) * clumpBoost;
     dummy.position.set(x, y - 0.05, z);
-    dummy.rotation.set(0, rand() * Math.PI * 2, 0);
-    dummy.scale.set(s, s * (0.75 + rand() * 0.55), s);
+    dummy.rotation.set((rand() - 0.5) * 0.08, rand() * Math.PI * 2, (rand() - 0.5) * 0.08);
+    dummy.scale.set(s * (0.95 + rand() * 0.28), s * (0.54 + rand() * 0.42), s * (0.95 + rand() * 0.28));
     dummy.updateMatrix();
     grassMats.push(dummy.matrix.clone());
+  }
+
+  // Tall riverbank sedge / reed clumps hugging the shoreline & shallow mudbars
+  for (let i = 0; i < 900; i++) {
+    const x = (rand() - 0.5) * (PLAYABLE_RADIUS * 1.65);
+    const z = (rand() - 0.5) * 65 - 2;
+    const y = getTerrainHeight(x, z);
+    const relY = y - WATER_LEVEL;
+    if (relY < -0.18 || relY > 0.45 || getTerrainSlope(x, z) > 0.24) continue;
+    if (getRiverFactor(x, z) < 0.28) continue;
+    if (Math.abs(x) < 6 && z > 6 && z < 15 && rand() < 0.75) continue;
+
+    const s = 0.75 + rand() * 0.78;
+    dummy.position.set(x, y - 0.08, z);
+    dummy.rotation.set((rand() - 0.5) * 0.15, rand() * Math.PI * 2, (rand() - 0.5) * 0.15);
+    dummy.scale.set(s, s * (0.8 + rand() * 0.5), s);
+    dummy.updateMatrix();
+    reedMats.push(dummy.matrix.clone());
+    if (reedMats.length >= 240) break;
+  }
+
+  // Water-worn rounded river pebbles & cobbles clustered naturally along shorelines
+  for (let i = 0; i < 2400; i++) {
+    const x = (rand() - 0.5) * (PLAYABLE_RADIUS * 1.65);
+    const z = (rand() - 0.5) * 68 - 2;
+    const y = getTerrainHeight(x, z);
+    const relY = y - WATER_LEVEL;
+    if (relY < -0.45 || relY > 0.62 || getTerrainSlope(x, z) > 0.28) continue;
+    if (getRiverFactor(x, z) < 0.32 && relY > 0.28) continue;
+
+    const s = 0.32 + Math.pow(rand(), 1.9) * 0.85;
+    dummy.position.set(x, y - s * 0.05, z);
+    dummy.rotation.set((rand() - 0.5) * 0.3, rand() * Math.PI * 2, (rand() - 0.5) * 0.3);
+    dummy.scale.set(s * (0.85 + rand() * 0.45), s * (0.55 + rand() * 0.40), s * (0.85 + rand() * 0.45));
+    dummy.updateMatrix();
+    pebbleMats.push(dummy.matrix.clone());
+    if (pebbleMats.length >= 620) break;
   }
 
   const allInstanced: THREE.InstancedMesh[] = [];
@@ -677,12 +891,89 @@ export function buildPrehistoricFlora(textures: ProceduralTexturePack): FloraWor
   addInstanced(cypGeos.trunk, barkMat, cypMats, [0xd1c7b8, 0xbfb4a3], true);
   addInstanced(cypGeos.foliage, cypressLeafMat, cypMats, [0xffffff, 0xe8d9a8, 0xcfdba8, 0xdec896], true);
 
+  const fernInstanced: THREE.InstancedMesh[] = [];
+  const grassInstanced: THREE.InstancedMesh[] = [];
+  const reedInstanced: THREE.InstancedMesh[] = [];
+  const glbDisposables: THREE.BufferGeometry[] = [];
+
+  const captureInstanced = (
+    geo: THREE.BufferGeometry,
+    mat: THREE.Material,
+    mats: THREE.Matrix4[],
+    palette: number[],
+    bucket: THREE.InstancedMesh[]
+  ) => {
+    const before = allInstanced.length;
+    addInstanced(geo, mat, mats, palette, false);
+    if (allInstanced.length > before) {
+      bucket.push(allInstanced[allInstanced.length - 1]);
+    }
+  };
+
   addInstanced(logGeo, barkMat, logMats, [0x9e8c72, 0x84765e, 0x736c52], true);
-  addInstanced(fernGeo, fernLeafMat, fernMats, [0xffffff, 0xd6e8b2, 0xb8d49c, 0xe2ebae], false);
-  addInstanced(grassGeo, grassMat, grassMats, [0x46631e, 0x5c7224, 0x354f1a, 0x707428], false);
+  captureInstanced(fernGeo, fernLeafMat, fernMats, [0xffffff, 0xeef5cc, 0xdbe8ba, 0xf2f4c6], fernInstanced);
+  captureInstanced(grassGeo, grassMat, grassMats, [0xffffff, 0xf2f7d4, 0xdceec0, 0xfff0c2, 0xe4f2c8], grassInstanced);
+  captureInstanced(reedGeo, reedMat, reedMats, [0xffffff, 0xf5ebca, 0xe2e8b8, 0xeee4be], reedInstanced);
+  addInstanced(pebbleGeo, pebbleMat, pebbleMats, [0x4c473f, 0x3b3834, 0x61533f, 0x2f2f2b, 0x6e624d], false);
 
   addInstanced(boulderGeoA, rockMat, rockAMats, [0xffffff, 0xe0d8cb, 0xc5bfb5], true);
   addInstanced(boulderGeoB, rockMat, rockBMats, [0xd4cbc0, 0xbcb5a8, 0xe6ddd0], true);
+
+  // Seamless upgrade to sculpted Blender 3D botanical GLBs (smooth dome normals, zero pixelation!)
+  const gltfLoader = new GLTFLoader();
+  let blenderEnvLoaded = 0;
+  document.body.dataset.blenderEnv = '0';
+
+  const upgradeGlbFlora = (
+    url: string,
+    targets: THREE.InstancedMesh[],
+    nextMat: THREE.Material
+  ) => {
+    gltfLoader.load(
+      url,
+      (gltf) => {
+        let foundGeo: THREE.BufferGeometry | null = null;
+        gltf.scene.traverse((obj) => {
+          if (!foundGeo && (obj as THREE.Mesh).isMesh) {
+            foundGeo = (obj as THREE.Mesh).geometry;
+          }
+        });
+        if (!foundGeo) return;
+        const geo = foundGeo as THREE.BufferGeometry;
+        // Defensive fix: if a glTF contains a second color attribute (COLOR_1), promote it cleanly to `color`
+        const altColor = geo.attributes._color_1 || geo.attributes.color_1;
+        if (altColor) {
+          geo.setAttribute('color', altColor);
+          geo.deleteAttribute('_color_1');
+          geo.deleteAttribute('color_1');
+        }
+        glbDisposables.push(geo);
+        for (const inst of targets) {
+          inst.geometry = geo;
+          inst.material = nextMat;
+          inst.computeBoundingSphere();
+        }
+        blenderEnvLoaded += 1;
+        document.body.dataset.blenderEnv = String(blenderEnvLoaded);
+      },
+      undefined,
+      (err) => console.warn(`[Flora] Failed to load Blender GLB ${url}:`, err)
+    );
+  };
+
+  const fernGlbMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    vertexColors: true,
+    roughness: 0.74,
+    metalness: 0.0,
+    envMapIntensity: 0.24,
+    side: THREE.DoubleSide,
+  });
+  applyGrassShader(fernGlbMat, 0.16, 1.35, sunDir, windTimeUniforms, 'primal-fern-glb-v2');
+
+  upgradeGlbFlora('/models/grass_tuft.glb', grassInstanced, grassMat);
+  upgradeGlbFlora('/models/river_reed.glb', reedInstanced, reedMat);
+  upgradeGlbFlora('/models/fern_clump.glb', fernInstanced, fernGlbMat);
 
   // Harvestable glowing amber-berry healing herbs
   const herbStemMat = new THREE.MeshStandardMaterial({ color: 0x2f5e2c, roughness: 0.85, envMapIntensity: 0.15 });
@@ -719,35 +1010,135 @@ export function buildPrehistoricFlora(textures: ProceduralTexturePack): FloraWor
     herbs.push({ id: idx, x: hx, y: hy, z: hz, collected: false, respawnTimer: 0, mesh: hg });
   });
 
-  // Dramatic eroded volcanic basalt stone arch framing the northern horizon vista
+  // Dramatic eroded volcanic basalt stone arch with flared piers, angular strata & world-space rock shader
   const archGroup = new THREE.Group();
-  const archZ = -58;
+  const archZ = -66;
   const archY = getTerrainHeight(0, archZ);
   const archCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(-23, -5, 1),
-    new THREE.Vector3(-18, 9, 2.5),
-    new THREE.Vector3(-11, 18, 0.5),
-    new THREE.Vector3(1, 21.5, -1.0),
-    new THREE.Vector3(12, 18.5, -2.0),
-    new THREE.Vector3(19, 8.5, 0.5),
-    new THREE.Vector3(24, -5, 2.2),
+    new THREE.Vector3(-24.5, -10, 1.5),
+    new THREE.Vector3(-19.5, 4, 2.2),
+    new THREE.Vector3(-14.5, 13.5, 1.2),
+    new THREE.Vector3(-5.5, 18.8, -0.4),
+    new THREE.Vector3(3.5, 19.6, -1.2),
+    new THREE.Vector3(13, 16.5, -1.8),
+    new THREE.Vector3(20, 7.0, 0.4),
+    new THREE.Vector3(25.5, -10, 2.4),
   ]);
-  const archGeo = new THREE.TubeGeometry(archCurve, 34, 4.2, 10, false);
+  const archGeo = new THREE.TubeGeometry(archCurve, 56, 4.3, 18, false);
   const aPos = archGeo.attributes.position as THREE.BufferAttribute;
   for (let i = 0; i < aPos.count; i++) {
     const ax = aPos.getX(i), ay = aPos.getY(i), az = aPos.getZ(i);
-    const n1 = fbm2(ax * 0.14 + ay * 0.11, az * 0.18 + ay * 0.09, 3);
-    const n2 = fbm2(ax * 0.32 - ay * 0.2, az * 0.28, 2);
-    const strata = Math.sin(ay * 0.9 + n1 * 3.0) * 0.65;
+    const hNorm = THREE.MathUtils.clamp((ay + 6) / 26, 0, 1);
+    const closest = archCurve.getPoint(THREE.MathUtils.clamp((ax + 25) / 50.5, 0, 1));
+    const flare = THREE.MathUtils.lerp(1.48, 0.84, Math.sin(hNorm * Math.PI * 0.5));
+    const n1 = fbm2(ax * 0.16 + ay * 0.13, az * 0.19 + ay * 0.10, 3);
+    const n2 = fbm2(ax * 0.42 - ay * 0.28, az * 0.36, 3);
+    const ridge = (1.0 - Math.abs(n1)) * 2.5 - 1.25;
+    const strata = Math.sin(ay * 1.45 + n1 * 3.0) * 0.85;
+    const dx = (ax - closest.x) * (flare - 1.0);
+    const dz = (az - closest.z) * (flare - 1.0);
     aPos.setXYZ(
       i,
-      ax + n1 * 2.4 + strata * 0.6,
-      ay + n1 * 1.8 + n2 * 0.9,
-      az + n1 * 2.8 + n2 * 1.1
+      ax + dx + ridge * 1.55 + strata * 0.72,
+      ay + n1 * 1.45 + n2 * 0.92,
+      az + dz + ridge * 1.85 + n2 * 1.05
     );
   }
   archGeo.computeVertexNormals();
-  const archMesh = new THREE.Mesh(archGeo, rockMat);
+
+  // World-space triplanar volcanic basalt strata shader (eliminates stretched TubeGeometry UVs & playdough look!)
+  const archMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 0.92,
+    metalness: 0.02,
+    envMapIntensity: 0.24,
+  });
+  archMat.onBeforeCompile = (shader) => {
+    shader.vertexShader =
+      `varying vec3 vArchWorld;\nvarying vec3 vArchNormal;\n` +
+      shader.vertexShader.replace(
+        '#include <begin_vertex>',
+        `
+        #include <begin_vertex>
+        vArchWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;
+        vArchNormal = normalize(mat3(modelMatrix) * objectNormal);
+        `
+      );
+    shader.fragmentShader =
+      `
+      varying vec3 vArchWorld;
+      varying vec3 vArchNormal;
+      float arHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+      float arNoise(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        vec2 u = f * f * (3.0 - 2.0 * f);
+        return mix(
+          mix(arHash(i), arHash(i + vec2(1.0, 0.0)), u.x),
+          mix(arHash(i + vec2(0.0, 1.0)), arHash(i + vec2(1.0, 1.0)), u.x),
+          u.y
+        );
+      }
+      float arFbm(vec2 p) {
+        float v = 0.0;
+        float a = 0.5;
+        mat2 r = mat2(0.8, -0.6, 0.6, 0.8);
+        for (int i = 0; i < 4; i++) {
+          v += a * arNoise(p);
+          p = r * p * 2.05 + vec2(9.1, 4.7);
+          a *= 0.5;
+        }
+        return v;
+      }
+      float arRockH(vec3 p) {
+        float warp = arFbm(p.xz * 0.14 + p.y * 0.08);
+        float strata = sin(p.y * 1.65 + warp * 4.2) * 0.5 + 0.5;
+        float fineStrata = sin(p.y * 5.2 + arNoise(p.xz * 0.65) * 3.0) * 0.5 + 0.5;
+        float cracks = abs(arNoise(vec2(p.x * 0.55 + p.z * 0.45, p.y * 0.18)) * 2.0 - 1.0);
+        float grain = arFbm(p.xy * 0.85 + p.z * 0.45);
+        return strata * 0.45 + fineStrata * 0.25 + cracks * 0.22 + grain * 0.35;
+      }
+      ` +
+      shader.fragmentShader
+        .replace(
+          '#include <color_fragment>',
+          `
+          vec3 p = vArchWorld;
+          float nMacro = arFbm(p.xz * 0.11 + p.y * 0.09);
+          float nFine = arFbm(p.xy * 0.9 + p.z * 0.5);
+          float strata = sin(p.y * 1.65 + nMacro * 4.5) * 0.5 + 0.5;
+          float crack = 1.0 - smoothstep(0.02, 0.18, abs(arNoise(vec2(p.x * 0.55 + p.z * 0.45, p.y * 0.16)) * 2.0 - 1.0));
+          // Deep weathered volcanic basalt with warm iron sandstone ledges & dark fissures
+          vec3 darkBasalt = vec3(0.032, 0.030, 0.028);
+          vec3 slateStone = vec3(0.072, 0.066, 0.058);
+          vec3 warmOchre = vec3(0.142, 0.104, 0.068);
+          vec3 rCol = mix(darkBasalt, slateStone, smoothstep(0.2, 0.8, nMacro));
+          rCol = mix(rCol, warmOchre, smoothstep(0.42, 0.86, strata) * 0.65);
+          rCol *= 0.62 + nFine * 0.68;
+          rCol *= 1.0 - crack * 0.62;
+          // Velvety olive-green moss capping upward ledges
+          float topMoss = smoothstep(0.48, 0.82, vArchNormal.y) * smoothstep(0.28, 0.72, nMacro);
+          rCol = mix(rCol, vec3(0.042, 0.088, 0.020) * (0.7 + nFine * 0.5), topMoss * 0.82);
+          diffuseColor.rgb = rCol;
+          `
+        )
+        .replace(
+          '#include <normal_fragment_maps>',
+          `
+          #include <normal_fragment_maps>
+          float ae = 0.16;
+          float ah0 = arRockH(vArchWorld);
+          float ahx = arRockH(vArchWorld + vec3(ae, 0.0, 0.0));
+          float ahy = arRockH(vArchWorld + vec3(0.0, ae, 0.0));
+          float ahz = arRockH(vArchWorld + vec3(0.0, 0.0, ae));
+          vec3 aBump = vec3(ah0 - ahx, ah0 - ahy, ah0 - ahz) * 2.85;
+          normal = normalize(normal + mat3(viewMatrix) * aBump);
+          `
+        );
+  };
+  archMat.customProgramCacheKey = () => 'primal-basalt-arch-v2';
+
+  const archMesh = new THREE.Mesh(archGeo, archMat);
   archMesh.position.set(0, archY, archZ);
   archMesh.castShadow = true;
   archMesh.receiveShadow = true;
@@ -771,6 +1162,8 @@ export function buildPrehistoricFlora(textures: ProceduralTexturePack): FloraWor
       logGeo.dispose();
       fernGeo.dispose();
       grassGeo.dispose();
+      reedGeo.dispose();
+      pebbleGeo.dispose();
       boulderGeoA.dispose();
       boulderGeoB.dispose();
       archGeo.dispose();
@@ -782,9 +1175,14 @@ export function buildPrehistoricFlora(textures: ProceduralTexturePack): FloraWor
       cypressLeafMat.dispose();
       fernLeafMat.dispose();
       grassMat.dispose();
+      reedMat.dispose();
       rockMat.dispose();
+      pebbleMat.dispose();
+      archMat.dispose();
       herbStemMat.dispose();
       herbGlowMat.dispose();
+      fernGlbMat.dispose();
+      glbDisposables.forEach((g) => g.dispose());
       allInstanced.forEach((m) => m.dispose());
     },
   };

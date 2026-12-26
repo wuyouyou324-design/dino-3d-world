@@ -43,17 +43,17 @@ export class MudDeformationSystem {
   }
 
   private seedInitialTracks(): void {
-    // Sauropod craters curving right across the sunlit foreground riverbank mudflat
+    // Sauropod tracks curving gently along the damp riverbank margin
     for (let i = 0; i < 6; i++) {
-      const side = i % 2 === 0 ? -1.4 : 1.4;
-      const x = -12 + i * 3.6 + side * 0.3;
-      const z = 8.5 + Math.sin(i * 0.55) * 1.9 + side * 0.7;
-      this.stampFootprint(x, z, 1.35, 1.45, 1.0, 'sauropod');
+      const side = i % 2 === 0 ? -1.3 : 1.3;
+      const x = -11 + i * 3.7 + side * 0.25;
+      const z = 7.2 + Math.sin(i * 0.58) * 1.8 + side * 0.65;
+      this.stampFootprint(x, z, 1.38 + (i % 2) * 0.08, 1.25, 0.78, 'sauropod');
     }
-    // Iconic massive 3-toed T-Rex prints cutting right across the center clearing in front of the hunter!
+    // Three-toed T-Rex prints crossing the sunlit clearing edge toward the river
     for (let i = 0; i < 5; i++) {
-      const side = i % 2 === 0 ? -0.95 : 0.95;
-      this.stampFootprint(side + i * 0.9 - 1.8, 12.2 - i * 2.1, -0.35, 1.35, 1.0, 'theropod');
+      const side = i % 2 === 0 ? -0.9 : 0.9;
+      this.stampFootprint(side + i * 0.95 - 1.6, 11.4 - i * 2.15, -0.32, 1.18, 0.84, 'theropod');
     }
   }
 

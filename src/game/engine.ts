@@ -1,6 +1,11 @@
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { PrimalAudio } from './audio';
+import { AtmosphereEffectsSystem } from './atmosphereEffects';
+import {
+  animateGlbHunterRig,
+  loadBlenderHunterRig,
+  type GlbHunterRig,
+} from './blenderHunterLoader';
 import {
   AttackTokenPool,
   applyIncomingDamage,
@@ -8,6 +13,8 @@ import {
   calculateScore,
   checkVictoryCondition,
   evaluateDinoAI,
+  getWeakSpotOffset,
+  selectNextLockTarget,
 } from './combatRules';
 import {
   BlenderDinoLibrary,
@@ -18,7 +25,13 @@ import { animateDinosaurRig, buildDinosaurRig, type DinosaurRig } from './dinosa
 import { buildPrehistoricFlora, type FloraWorldHandles } from './floraBuilder';
 import { MudDeformationSystem } from './mudSystem';
 import { animatePlayerRig, buildPlayerRig, type PlayerRig } from './playerBuilder';
-import { buildPrehistoricTerrain, type WorldTerrainHandles } from './terrainBuilder';
+import {
+  FOG_DENSITY,
+  SKY_HORIZON_HEX,
+  buildPrehistoricTerrain,
+  createOutdoorEnvironmentTexture,
+  type WorldTerrainHandles,
+} from './terrainBuilder';
 import {
   WATER_LEVEL,
   clampToPlayableBounds,
@@ -71,6 +84,7 @@ interface DinoActor {
   koProgress: number;
   orbitDir: 1 | -1;
   callCooldown: number;
+  wakeCooldown: number;
   lastHitByAttackId: number;
 }
 
@@ -108,6 +122,7 @@ interface WorldPopup {
   wz: number;
   value: number;
   crit: boolean;
+  isWeakSpot?: boolean;
   isHeal?: boolean;
   isPlayerHurt?: boolean;
   life: number;
@@ -159,9 +174,11 @@ export class PrimalValleyEngine {
   private readonly textures: ProceduralTexturePack;
   private readonly dinoLibrary = new BlenderDinoLibrary();
   private readonly mudSystem: MudDeformationSystem;
+  private readonly atmosphere: AtmosphereEffectsSystem;
   private readonly terrain: WorldTerrainHandles;
   private readonly flora: FloraWorldHandles;
   private readonly playerRig: PlayerRig;
+  private glbHunterRig: GlbHunterRig | null = null;
   private readonly particleMesh: THREE.InstancedMesh;
   private readonly particles: Particle[] = [];
   private particleCursor = 0;
@@ -224,14 +241,15 @@ export class PrimalValleyEngine {
   private comboStep = 0;
   private comboResetTimer = 0;
   private currentTargetId: number | null = null;
+  private lockedTargetId: number | null = null;
   private mudDepthUnderPlayer = 0;
 
   // Camera state
   private camYaw = Math.PI; // behind player looking north
-  private camPitch = 0.28;
+  private camPitch = 0.14;
   private camMode: 'close' | 'wide' = 'wide';
-  private camPos = new THREE.Vector3(0, 6.5, 25);
-  private camLook = new THREE.Vector3(0, 2.2, 8);
+  private camPos = new THREE.Vector3(0, 4.6, 25);
+  private camLook = new THREE.Vector3(0, 4.2, -4);
   private isPointerDragging = false;
   private lastPointerX = 0;
   private lastPointerY = 0;
@@ -268,7 +286,7 @@ export class PrimalValleyEngine {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 0.94;
+    this.renderer.toneMappingExposure = 1.08;
     this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -282,33 +300,31 @@ export class PrimalValleyEngine {
     const h = Math.max(1, container.clientHeight || window.innerHeight);
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color('#a8bbaa');
-    this.scene.fog = new THREE.FogExp2('#a8bbaa', 0.0056);
+    this.scene.background = new THREE.Color(SKY_HORIZON_HEX);
+    this.scene.fog = new THREE.FogExp2(SKY_HORIZON_HEX, FOG_DENSITY);
 
     this.camera = new THREE.PerspectiveCamera(58, w / h, 0.2, 600);
     this.renderer.setSize(w, h);
-
-    // Zero-dependency procedural studio environment reflections for eyes, wet mud, bone, amber
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    this.scene.environmentIntensity = 0.42;
-    pmrem.dispose();
 
     // Textures & dynamic mud heightmap system
     this.textures = createProceduralTexturePack(this.renderer);
     this.mudSystem = new MudDeformationSystem();
 
-    // Terrain, sky & prehistoric river
+    // Terrain, sunlit sky dome with drifting clouds & depth-aware river water
     this.terrain = buildPrehistoricTerrain(this.mudSystem);
-    this.terrain.waterMaterial.uniforms.uFogColor.value.set('#a8bbaa');
-    this.terrain.waterMaterial.uniforms.uFogDensity.value = 0.0056;
+    this.terrain.waterMaterial.uniforms.uFogColor.value.set(SKY_HORIZON_HEX);
+    this.terrain.waterMaterial.uniforms.uFogDensity.value = FOG_DENSITY;
     this.scene.add(this.terrain.group);
 
-    // Golden-hour 3-point atmospheric lighting rig
-    const hemi = new THREE.HemisphereLight('#8db9cc', '#2e2618', 0.54);
+    // Procedural outdoor sky/sun/ground PMREM environment reflections
+    this.scene.environment = createOutdoorEnvironmentTexture(this.renderer, this.terrain.sunDirection);
+    this.scene.environmentIntensity = 0.62;
+
+    // Crisp 3/4 golden afternoon cross-light rig
+    const hemi = new THREE.HemisphereLight('#8cc6fa', '#524326', 0.80);
     this.scene.add(hemi);
 
-    this.sunLight = new THREE.DirectionalLight('#ffd599', 2.05);
+    this.sunLight = new THREE.DirectionalLight('#ffe0ae', 2.85);
     this.sunLight.position.copy(this.terrain.sunDirection).multiplyScalar(75);
     this.sunLight.castShadow = !this.isSoftwareGl;
     this.sunLight.shadow.mapSize.width = 1024;
@@ -325,14 +341,18 @@ export class PrimalValleyEngine {
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
-    // Subtle cool sky rim backlight for dinosaur silhouettes
-    const rimLight = new THREE.DirectionalLight('#7ea8be', 0.55);
-    rimLight.position.set(-45, 28, -50);
+    // Cool sky rim light from opposite side to sculpt shaded silhouettes cleanly
+    const rimLight = new THREE.DirectionalLight('#9bc8f5', 0.56);
+    rimLight.position.set(-52, 26, -38);
     this.scene.add(rimLight);
 
-    // Diverse prehistoric flora & northern volcanic stone arch landmark
-    this.flora = buildPrehistoricFlora(this.textures);
+    // Diverse prehistoric flora, lush meadow grass, shoreline pebbles & craggy basalt arch
+    this.flora = buildPrehistoricFlora(this.textures, this.terrain.sunDirection);
     this.scene.add(this.flora.group);
+
+    // Living river wakes, sunlit golden pollen motes & drifting low valley mist
+    this.atmosphere = new AtmosphereEffectsSystem();
+    this.scene.add(this.atmosphere.group);
 
     // Ground telegraph ring mesh (reused for incoming heavy stomp/charge attacks)
     const tRingGeo = new THREE.RingGeometry(0.65, 1.0, 28);
@@ -404,6 +424,21 @@ export class PrimalValleyEngine {
 
     // Spawn living prehistoric ecosystem immediately (instant frame 0)
     this.resetWorldState(false);
+
+    // Preload Blender-sculpted GLB hunter & seamlessly swap over procedural fallback
+    document.body.dataset.blenderHunter = '0';
+    loadBlenderHunterRig(this.textures, (rig) => {
+      if (this.isDisposed) {
+        rig.dispose();
+        return;
+      }
+      this.playerRig.root.visible = false;
+      rig.root.position.set(this.px, this.py, this.pz);
+      rig.root.rotation.y = this.pYaw;
+      this.scene.add(rig.root);
+      this.glbHunterRig = rig;
+      document.body.dataset.blenderHunter = '1';
+    });
 
     // Preload Blender-sculpted GLB dinosaurs & seamlessly upgrade active actors on arrival
     document.body.dataset.blenderDinos = '0';
@@ -495,6 +530,7 @@ export class PrimalValleyEngine {
       koProgress: 0,
       orbitDir: id % 2 === 0 ? 1 : -1,
       callCooldown: 3 + Math.random() * 6,
+      wakeCooldown: Math.random() * 0.9,
       lastHitByAttackId: -1,
     });
   }
@@ -510,6 +546,8 @@ export class PrimalValleyEngine {
     this.hitstopTimer = 0;
     this.trauma = 0;
     this.currentTargetId = null;
+    this.lockedTargetId = null;
+    this.atmosphere.reset();
 
     if (clearMud) {
       this.mudSystem.reset();
@@ -537,7 +575,7 @@ export class PrimalValleyEngine {
     this.pvz = 0;
     this.pYaw = Math.PI;
     this.camYaw = Math.PI;
-    this.camPitch = 0.25;
+    this.camPitch = 0.14;
     this.hp = this.maxHp;
     this.stamina = this.maxStamina;
     this.tonics = 3;
@@ -554,6 +592,10 @@ export class PrimalValleyEngine {
     this.isGrounded = true;
     this.playerRig.root.position.set(this.px, this.py, this.pz);
     this.playerRig.root.rotation.y = this.pYaw;
+    if (this.glbHunterRig) {
+      this.glbHunterRig.root.position.set(this.px, this.py, this.pz);
+      this.glbHunterRig.root.rotation.y = this.pYaw;
+    }
 
     // Carefully composed living ecosystem across distinct valley biomes
     let id = 1;
@@ -676,6 +718,69 @@ export class PrimalValleyEngine {
     this.tryHeal();
   }
 
+  public toggleLockOn(cycle = true): void {
+    if (this.phase !== 'playing') return;
+    if (!cycle && this.lockedTargetId !== null) {
+      this.lockedTargetId = null;
+      this.currentTargetId = null;
+      this.showBanner('解除鎖定', 1.2);
+      this.emitHud();
+      return;
+    }
+    const candidates = this.dinos
+      .filter((d) => d.state !== 'ko')
+      .map((d) => ({
+        id: d.id,
+        x: d.x,
+        z: d.z,
+        isBoss: d.species === 'trex',
+        hostile: d.aggro || d.species === 'trex' || d.species === 'velociraptor',
+      }));
+    const nextId = selectNextLockTarget(candidates, this.lockedTargetId, this.px, this.pz, 48);
+    if (nextId === null) {
+      this.lockedTargetId = null;
+      this.currentTargetId = null;
+      this.showBanner('附近沒有可鎖定的目標', 1.5);
+    } else if (!cycle && nextId === this.lockedTargetId) {
+      this.lockedTargetId = null;
+      this.currentTargetId = null;
+      this.showBanner('解除鎖定', 1.2);
+    } else {
+      this.lockedTargetId = nextId;
+      this.currentTargetId = nextId;
+      const target = this.dinos.find((d) => d.id === nextId);
+      if (target) {
+        const spec = SPECIES_SPECS[target.species];
+        this.showBanner(`已鎖定 ${spec.nameZh}`, 1.4);
+      }
+    }
+    this.emitHud();
+  }
+
+  /** Live world-space weak-spot anchor using animated Blender head bone when available */
+  private getWeakSpotWorldPos(d: DinoActor, out: THREE.Vector3): THREE.Vector3 {
+    const off = getWeakSpotOffset(d.species);
+    if (isGlbRig(d.rig) && d.rig.head) {
+      d.rig.head.bone.getWorldPosition(out);
+      const lift =
+        d.species === 'parasaurolophus'
+          ? 0.42
+          : d.species === 'triceratops'
+            ? 0.25
+            : d.species === 'brachiosaurus'
+              ? 0.15
+              : 0.22;
+      out.y += lift;
+      return out;
+    }
+    out.set(
+      d.x + Math.sin(d.yaw) * off.forward,
+      d.y + off.up,
+      d.z + Math.cos(d.yaw) * off.forward
+    );
+    return out;
+  }
+
   private showBanner(text: string, duration = 3.2): void {
     this.bannerText = text;
     this.bannerTimer = duration;
@@ -711,7 +816,14 @@ export class PrimalValleyEngine {
     }
   }
 
-  private pushPopup(wx: number, wy: number, wz: number, value: number, crit: boolean, opts?: { isHeal?: boolean; isPlayerHurt?: boolean }): void {
+  private pushPopup(
+    wx: number,
+    wy: number,
+    wz: number,
+    value: number,
+    crit: boolean,
+    opts?: { isHeal?: boolean; isPlayerHurt?: boolean; isWeakSpot?: boolean }
+  ): void {
     this.popups.push({
       id: this.popupSeq++,
       wx: wx + (Math.random() - 0.5) * 0.5,
@@ -719,6 +831,7 @@ export class PrimalValleyEngine {
       wz: wz + (Math.random() - 0.5) * 0.5,
       value,
       crit,
+      isWeakSpot: opts?.isWeakSpot,
       isHeal: opts?.isHeal,
       isPlayerHurt: opts?.isPlayerHurt,
       life: 0.95,
@@ -786,17 +899,39 @@ export class PrimalValleyEngine {
     this.attackIsHeavy = false;
     this.audio.playSpearSwing(true);
 
-    // Throw toward camera aim direction (slightly elevated arc)
-    const dirX = Math.sin(this.camYaw) * Math.cos(this.camPitch * 0.65);
-    const dirY = Math.max(-0.15, Math.min(0.42, -this.camPitch * 0.55 + 0.14));
-    const dirZ = Math.cos(this.camYaw) * Math.cos(this.camPitch * 0.65);
+    // Throw toward locked target weak-spot if locked, otherwise along camera aim
     const spd = 34;
+    const startX = this.px + Math.sin(this.camYaw) * 0.7;
+    const startY = this.py + 1.55;
+    const startZ = this.pz + Math.cos(this.camYaw) * 0.7;
+    let dirX = Math.sin(this.camYaw) * Math.cos(this.camPitch * 0.65);
+    let dirY = Math.max(-0.15, Math.min(0.42, -this.camPitch * 0.55 + 0.14));
+    let dirZ = Math.cos(this.camYaw) * Math.cos(this.camPitch * 0.65);
+
+    const locked = this.lockedTargetId !== null
+      ? this.dinos.find((d) => d.id === this.lockedTargetId && d.state !== 'ko')
+      : undefined;
+    if (locked) {
+      this.getWeakSpotWorldPos(locked, _v1);
+      const dx = _v1.x - startX;
+      const dz = _v1.z - startZ;
+      const horiz = Math.hypot(dx, dz);
+      if (horiz > 1 && horiz < 50) {
+        const flightT = horiz / spd;
+        const dy = (_v1.y - startY) + 0.5 * 14.5 * flightT * flightT * 0.88;
+        const len = Math.hypot(dx, dy, dz) || 1;
+        dirX = dx / len;
+        dirY = dy / len;
+        dirZ = dz / len;
+        this.camYaw = Math.atan2(dx, dz);
+      }
+    }
 
     slot.active = true;
     slot.life = 2.6;
-    slot.x = this.px + Math.sin(this.camYaw) * 0.7;
-    slot.y = this.py + 1.55;
-    slot.z = this.pz + Math.cos(this.camYaw) * 0.7;
+    slot.x = startX;
+    slot.y = startY;
+    slot.z = startZ;
     slot.vx = dirX * spd;
     slot.vy = dirY * spd;
     slot.vz = dirZ * spd;
@@ -807,7 +942,14 @@ export class PrimalValleyEngine {
     this.emitHud();
   }
 
-  private applyDamageToDino(d: DinoActor, damage: number, crit: boolean, knockX: number, knockZ: number): void {
+  private applyDamageToDino(
+    d: DinoActor,
+    damage: number,
+    crit: boolean,
+    knockX: number,
+    knockZ: number,
+    isWeakSpot = false
+  ): void {
     if (d.state === 'ko') return;
     const spec = SPECIES_SPECS[d.species];
     d.hp = Math.max(0, d.hp - damage);
@@ -831,14 +973,35 @@ export class PrimalValleyEngine {
     d.vz += knockZ * 7.0 * kbScale;
 
     this.audio.playHitImpact(crit);
-    this.pushPopup(d.x, d.y + spec.bodyHeight * 0.72, d.z, damage, crit);
-    this.spawnParticles(d.x, d.y + spec.bodyHeight * 0.45, d.z, crit ? 18 : 10, crit ? 0xffae42 : 0xd94b2b, crit ? 5.8 : 4.0, 0.13, 14);
-    this.trauma = Math.min(1, this.trauma + (crit ? 0.34 : 0.18));
-    this.hitstopTimer = Math.max(this.hitstopTimer, crit ? 0.055 : 0.025);
+    this.getWeakSpotWorldPos(d, _v2);
+    this.pushPopup(
+      isWeakSpot ? _v2.x : d.x,
+      isWeakSpot ? _v2.y + 0.5 : d.y + spec.bodyHeight * 0.72,
+      isWeakSpot ? _v2.z : d.z,
+      damage,
+      crit,
+      { isWeakSpot }
+    );
+    this.spawnParticles(
+      isWeakSpot ? _v2.x : d.x,
+      isWeakSpot ? _v2.y : d.y + spec.bodyHeight * 0.45,
+      isWeakSpot ? _v2.z : d.z,
+      isWeakSpot ? 24 : crit ? 18 : 10,
+      isWeakSpot ? 0xffdd57 : crit ? 0xffae42 : 0xd94b2b,
+      isWeakSpot ? 6.8 : crit ? 5.8 : 4.0,
+      isWeakSpot ? 0.15 : 0.13,
+      14
+    );
+    if (isWeakSpot) {
+      this.showBanner('弱點命中！', 1.15);
+    }
+    this.trauma = Math.min(1, this.trauma + (isWeakSpot ? 0.42 : crit ? 0.34 : 0.18));
+    this.hitstopTimer = Math.max(this.hitstopTimer, isWeakSpot ? 0.068 : crit ? 0.055 : 0.025);
 
     if (d.hp <= 0) {
       d.state = 'ko';
       d.stateTimer = 0;
+      if (this.lockedTargetId === d.id) this.lockedTargetId = null;
       this.tokenPool.release(d.id);
       this.huntedBySpecies[d.species] = (this.huntedBySpecies[d.species] || 0) + 1;
       this.huntedCount += 1;
@@ -909,6 +1072,8 @@ export class PrimalValleyEngine {
       u.value = this.simTime;
     }
     this.terrain.waterMaterial.uniforms.uTime.value = this.simTime;
+    this.terrain.skyMaterial.uniforms.uTime.value = this.simTime;
+    this.atmosphere.update(dt, this.simTime);
 
     // Banner decay
     if (this.bannerTimer > 0) {
@@ -972,6 +1137,14 @@ export class PrimalValleyEngine {
     const yawTurn = (this.keys.has('KeyQ') ? 1 : 0) - (this.keys.has('KeyE') ? 1 : 0);
     if (yawTurn !== 0) {
       this.camYaw += yawTurn * 2.15 * dt;
+    } else if (this.lockedTargetId !== null && !this.isPointerDragging) {
+      const locked = this.dinos.find((d) => d.id === this.lockedTargetId && d.state !== 'ko');
+      if (!locked || Math.hypot(locked.x - this.px, locked.z - this.pz) > 52) {
+        this.lockedTargetId = null;
+      } else {
+        const desiredYaw = Math.atan2(locked.x - this.px, locked.z - this.pz);
+        this.camYaw += shortestAngleDiff(this.camYaw, desiredYaw) * Math.min(1, dt * 6.5);
+      }
     }
 
     // Timers
@@ -1103,15 +1276,21 @@ export class PrimalValleyEngine {
           const dist = Math.hypot(d.x - hitX, d.z - hitZ);
           if (dist < spec.bodyRadius + (this.attackIsHeavy ? 1.85 : 1.45)) {
             d.lastHitByAttackId = this.attackId;
+            const off = getWeakSpotOffset(d.species);
+            this.getWeakSpotWorldPos(d, _v2);
+            const weakSpot =
+              Math.hypot(hitX - _v2.x, this.py + 1.4 - _v2.y, hitZ - _v2.z) <=
+              off.radius + (this.attackIsHeavy ? 0.95 : 0.65);
             const { damage, crit } = calculatePlayerDamage({
               baseDamage: 26,
               comboStep: this.comboStep,
               isHeavy: this.attackIsHeavy,
               isJavelin: false,
+              isWeakSpot: weakSpot,
             });
             const nx = (d.x - this.px) / (Math.hypot(d.x - this.px, d.z - this.pz) || 1);
             const nz = (d.z - this.pz) / (Math.hypot(d.x - this.px, d.z - this.pz) || 1);
-            this.applyDamageToDino(d, damage, crit, nx, nz);
+            this.applyDamageToDino(d, damage, crit, nx, nz, weakSpot);
           }
         }
       }
@@ -1120,25 +1299,30 @@ export class PrimalValleyEngine {
       }
     }
 
-    // Distance-synced walk cycle & player boot mud footprints!
+    // Distance-synced walk cycle, boot mud footprints & river wake rings!
     const hSpeed = Math.hypot(this.pvx, this.pvz);
     if (hSpeed > 0.3 && this.isGrounded) {
       this.pWalkCycle += hSpeed * dt * 1.45;
       const sinVal = Math.sin(this.pWalkCycle);
+      const triggerFoot = (tracker: THREE.Object3D) => {
+        tracker.getWorldPosition(_v1);
+        const footGroundY = getTerrainHeight(_v1.x, _v1.z);
+        if (footGroundY < WATER_LEVEL + 0.08) {
+          this.atmosphere.spawnWakeRing(_v1.x, _v1.z, 0.35, 1.85, 1.25, 0.55);
+          this.spawnParticles(_v1.x, WATER_LEVEL + 0.08, _v1.z, 6, 0xdbeeff, 3.0, 0.1, 14);
+          this.audio.playFootstep(0.65, 0.85, 0);
+        } else {
+          const depth = this.mudSystem.stampFootprint(_v1.x, _v1.z, this.pYaw, 0.42, 0.58, 'boot');
+          if (depth > 0.15) {
+            this.spawnParticles(_v1.x, groundY + 0.08, _v1.z, 3, 0x3b2919, 1.9, 0.09, 14);
+            this.audio.playFootstep(0.65, mudSoft, 0);
+          }
+        }
+      };
       if (this.lastPlayerFootSign >= 0 && sinVal < 0) {
-        this.playerRig.footL.getWorldPosition(_v1);
-        const depth = this.mudSystem.stampFootprint(_v1.x, _v1.z, this.pYaw, 0.42, 0.58, 'boot');
-        if (depth > 0.15) {
-          this.spawnParticles(_v1.x, groundY + 0.08, _v1.z, 3, 0x3b2919, 1.9, 0.09, 14);
-          this.audio.playFootstep(0.65, mudSoft, 0);
-        }
+        triggerFoot(this.glbHunterRig ? this.glbHunterRig.footTrackerL : this.playerRig.footL);
       } else if (this.lastPlayerFootSign <= 0 && sinVal > 0) {
-        this.playerRig.footR.getWorldPosition(_v1);
-        const depth = this.mudSystem.stampFootprint(_v1.x, _v1.z, this.pYaw, 0.42, 0.58, 'boot');
-        if (depth > 0.15) {
-          this.spawnParticles(_v1.x, groundY + 0.08, _v1.z, 3, 0x3b2919, 1.9, 0.09, 14);
-          this.audio.playFootstep(0.65, mudSoft, 0);
-        }
+        triggerFoot(this.glbHunterRig ? this.glbHunterRig.footTrackerR : this.playerRig.footR);
       }
       this.lastPlayerFootSign = sinVal;
     }
@@ -1148,21 +1332,41 @@ export class PrimalValleyEngine {
     this.playerRig.root.position.set(this.px, this.py, this.pz);
     this.playerRig.root.rotation.y = this.pYaw;
 
-    animatePlayerRig(
-      this.playerRig,
-      hSpeed,
-      this.pWalkCycle,
-      this.isGrounded,
-      this.dodgeTimer,
-      this.attackTimer,
-      this.attackDuration,
-      this.comboStep,
-      this.attackIsHeavy,
-      this.stance,
-      this.simTime,
-      this.hurtFlash,
-      this.mudDepthUnderPlayer * 0.25
-    );
+    if (this.glbHunterRig) {
+      this.glbHunterRig.root.position.set(this.px, this.py, this.pz);
+      this.glbHunterRig.root.rotation.y = this.pYaw;
+      animateGlbHunterRig(
+        this.glbHunterRig,
+        hSpeed,
+        this.pWalkCycle,
+        this.isGrounded,
+        this.dodgeTimer,
+        this.attackTimer,
+        this.attackDuration,
+        this.comboStep,
+        this.attackIsHeavy,
+        this.stance,
+        this.simTime,
+        this.hurtFlash,
+        this.mudDepthUnderPlayer * 0.25
+      );
+    } else {
+      animatePlayerRig(
+        this.playerRig,
+        hSpeed,
+        this.pWalkCycle,
+        this.isGrounded,
+        this.dodgeTimer,
+        this.attackTimer,
+        this.attackDuration,
+        this.comboStep,
+        this.attackIsHeavy,
+        this.stance,
+        this.simTime,
+        this.hurtFlash,
+        this.mudDepthUnderPlayer * 0.25
+      );
+    }
   }
 
   private updateJavelins(dt: number): void {
@@ -1184,14 +1388,18 @@ export class PrimalValleyEngine {
         const spec = SPECIES_SPECS[d.species];
         const horiz = Math.hypot(j.x - d.x, j.z - d.z);
         if (horiz < spec.bodyRadius + 0.65 && j.y >= d.y - 0.2 && j.y <= d.y + spec.bodyHeight + 0.4) {
+          const off = getWeakSpotOffset(d.species);
+          this.getWeakSpotWorldPos(d, _v2);
+          const weakSpot = Math.hypot(j.x - _v2.x, j.y - _v2.y, j.z - _v2.z) <= off.radius + 0.65;
           const { damage, crit } = calculatePlayerDamage({
             baseDamage: 28,
             comboStep: 0,
             isHeavy: false,
             isJavelin: true,
+            isWeakSpot: weakSpot,
           });
           const len = Math.hypot(j.vx, j.vz) || 1;
-          this.applyDamageToDino(d, damage, crit, j.vx / len, j.vz / len);
+          this.applyDamageToDino(d, damage, crit, j.vx / len, j.vz / len, weakSpot);
           hit = true;
           break;
         }
@@ -1420,7 +1628,13 @@ export class PrimalValleyEngine {
           }
           if (d.attackKind === 'seismic_stomp' && d.stateTimer < 0.08) {
             this.trauma = Math.min(1, this.trauma + 0.42);
-            this.spawnParticles(d.x, d.y + 0.2, d.z, 22, 0x4b3520, 7.5, 0.24, 15);
+            const stompGroundY = getTerrainHeight(d.x, d.z);
+            if (stompGroundY < WATER_LEVEL + 0.14) {
+              this.atmosphere.spawnWakeRing(d.x, d.z, 1.1, 7.6, 1.75, 0.72);
+              this.spawnParticles(d.x, WATER_LEVEL + 0.25, d.z, 24, 0xdbeeff, 7.5, 0.24, 15);
+            } else {
+              this.spawnParticles(d.x, d.y + 0.2, d.z, 22, 0x4b3520, 7.5, 0.24, 15);
+            }
             this.mudSystem.stampFootprint(d.x, d.z, d.yaw, spec.footprintRadius * 1.45, 1.0, d.rig.footprintKind);
           }
         }
@@ -1467,27 +1681,60 @@ export class PrimalValleyEngine {
       const existingMud = this.mudSystem.getDepressionAt(d.x, d.z);
       d.y = rawGroundY - existingMud * 0.18;
 
+      // Ambient concentric ripples around dinosaurs standing/wading in the river
+      if (getTerrainHeight(d.x, d.z) < WATER_LEVEL - 0.04) {
+        d.wakeCooldown -= dt;
+        if (d.wakeCooldown <= 0) {
+          const isGiant = d.species === 'brachiosaurus' || d.species === 'trex';
+          d.wakeCooldown = isGiant ? 1.15 : 0.95;
+          this.atmosphere.spawnWakeRing(
+            d.x + (Math.random() - 0.5) * 1.2,
+            d.z + (Math.random() - 0.5) * 1.2,
+            isGiant ? 0.95 : 0.45,
+            isGiant ? 4.4 : 2.3,
+            isGiant ? 2.1 : 1.5,
+            isGiant ? 0.65 : 0.48
+          );
+        }
+      }
+
       d.rig.root.position.set(d.x, d.y, d.z);
       d.rig.root.rotation.y = d.yaw;
 
-      // Animate & stamp REAL mud footprints exactly where each dinosaur foot lands!
+      // Animate & stamp real mud footprints or river wake rings where each dinosaur foot lands
       const handleFootstep = (fx: number, fz: number) => {
-        const printed = this.mudSystem.stampFootprint(
-          fx,
-          fz,
-          d.yaw,
-          spec.footprintRadius,
-          spec.footprintDepth,
-          d.rig.footprintKind
-        );
+        const fy = getTerrainHeight(fx, fz);
         const distToPlayer = Math.hypot(fx - this.px, fz - this.pz);
-        if (printed > 0.14) {
-          const fy = getTerrainHeight(fx, fz);
-          // Splash mud clods & wet soil upward on heavy footfalls!
-          const clods = d.species === 'brachiosaurus' || d.species === 'trex' ? 10 : 5;
-          this.spawnParticles(fx, fy + 0.08, fz, clods, 0x382616, d.species === 'brachiosaurus' ? 4.4 : 3.2, 0.14, 16);
-          if (distToPlayer < 26 && (d.species === 'brachiosaurus' || d.species === 'trex')) {
-            this.trauma = Math.min(1, this.trauma + Math.max(0.05, (1 - distToPlayer / 26) * 0.14));
+        if (fy < WATER_LEVEL + 0.12) {
+          const isGiant = d.species === 'brachiosaurus' || d.species === 'trex';
+          this.atmosphere.spawnWakeRing(
+            fx,
+            fz,
+            isGiant ? 0.85 : 0.45,
+            isGiant ? 5.2 : 2.6,
+            isGiant ? 1.8 : 1.3,
+            isGiant ? 0.62 : 0.48
+          );
+          this.spawnParticles(fx, WATER_LEVEL + 0.1, fz, isGiant ? 12 : 6, 0xdbeeff, isGiant ? 4.8 : 3.2, isGiant ? 0.16 : 0.11, 15);
+          if (distToPlayer < 26 && isGiant) {
+            this.trauma = Math.min(1, this.trauma + Math.max(0.04, (1 - distToPlayer / 26) * 0.12));
+          }
+        } else {
+          const printed = this.mudSystem.stampFootprint(
+            fx,
+            fz,
+            d.yaw,
+            spec.footprintRadius,
+            spec.footprintDepth,
+            d.rig.footprintKind
+          );
+          if (printed > 0.14) {
+            // Splash mud clods & wet soil upward on heavy footfalls!
+            const clods = d.species === 'brachiosaurus' || d.species === 'trex' ? 10 : 5;
+            this.spawnParticles(fx, fy + 0.08, fz, clods, 0x382616, d.species === 'brachiosaurus' ? 4.4 : 3.2, 0.14, 16);
+            if (distToPlayer < 26 && (d.species === 'brachiosaurus' || d.species === 'trex')) {
+              this.trauma = Math.min(1, this.trauma + Math.max(0.05, (1 - distToPlayer / 26) * 0.14));
+            }
           }
         }
         if (!ambientOnly) {
@@ -1566,20 +1813,20 @@ export class PrimalValleyEngine {
   }
 
   private updateTitleCamera(dt: number): void {
-    // Sweeping sunlit valley orbit showcasing the Brachiosaurus, mudflat footprints, river & northern arch T-Rex
+    // Sweeping sunlit valley orbit showcasing sky clouds, full arch, Brachiosaurus & crystal river
     const t = this.simTime * 0.12;
     const targetPosX = Math.sin(t) * 26 + 8;
-    const targetPosZ = 22 + Math.cos(t * 0.8) * 9;
-    const targetPosY = Math.max(getTerrainHeight(targetPosX, targetPosZ) + 6.5, 9.5);
+    const targetPosZ = 24 + Math.cos(t * 0.8) * 8;
+    const targetPosY = Math.max(getTerrainHeight(targetPosX, targetPosZ) + 4.2, 5.4);
     this.camPos.lerp(_v1.set(targetPosX, targetPosY, targetPosZ), 1 - Math.exp(-1.5 * dt));
-    this.camLook.lerp(_v2.set(-2, 3.6, -12), 1 - Math.exp(-1.8 * dt));
+    this.camLook.lerp(_v2.set(-2, 7.6, -18), 1 - Math.exp(-1.8 * dt));
     this.camera.position.copy(this.camPos);
     this.camera.lookAt(this.camLook);
   }
 
   private updateCamera(dt: number): void {
     const dist = this.camMode === 'close' ? 6.6 : 10.6;
-    const heightOff = this.camMode === 'close' ? 2.55 : 4.25;
+    const heightOff = this.camMode === 'close' ? 2.25 : 2.95;
 
     const backX = -Math.sin(this.camYaw) * Math.cos(this.camPitch);
     const backZ = -Math.cos(this.camYaw) * Math.cos(this.camPitch);
@@ -1596,9 +1843,9 @@ export class PrimalValleyEngine {
     const k = 1 - Math.exp(-9.5 * dt);
     this.camPos.lerp(_v1.set(desiredX, desiredY, desiredZ), k);
 
-    const lookOffset = this.stance === 'javelin' ? 7.5 : 3.2;
+    const lookOffset = this.stance === 'javelin' ? 8.5 : 5.5;
     const lookX = this.px + Math.sin(this.camYaw) * lookOffset;
-    const lookY = this.py + (this.camMode === 'close' ? 1.85 : 2.15) - this.camPitch * 1.4;
+    const lookY = this.py + (this.camMode === 'close' ? 2.15 : 3.25) - this.camPitch * 2.1;
     const lookZ = this.pz + Math.cos(this.camYaw) * lookOffset;
     this.camLook.lerp(_v2.set(lookX, lookY, lookZ), k);
 
@@ -1628,10 +1875,13 @@ export class PrimalValleyEngine {
         isBoss: d.species === 'trex',
       });
 
-      if (d.id === this.currentTargetId && dist < 44) {
+      if (this.lockedTargetId !== null && d.id === this.lockedTargetId && dist < 52) {
         bestTarget = d;
         bestTargetDist = dist;
-      } else if (!bestTarget && dist < 24 && (d.aggro || d.species === 'trex' || d.species === 'velociraptor')) {
+      } else if (this.lockedTargetId === null && d.id === this.currentTargetId && dist < 44) {
+        bestTarget = d;
+        bestTargetDist = dist;
+      } else if (this.lockedTargetId === null && !bestTarget && dist < 24 && (d.aggro || d.species === 'trex' || d.species === 'velociraptor')) {
         if (dist < bestTargetDist) {
           bestTarget = d;
           bestTargetDist = dist;
@@ -1652,9 +1902,26 @@ export class PrimalValleyEngine {
           y: (-_proj.y * 0.5 + 0.5) * h,
           value: p.value,
           crit: p.crit,
+          isWeakSpot: p.isWeakSpot,
           isHeal: p.isHeal,
           isPlayerHurt: p.isPlayerHurt,
         });
+      }
+    }
+
+    // Project weak-spot reticle directly onto animated head bone world position
+    let weakSpotReticle: HudSnapshot['weakSpotReticle'] = null;
+    if (bestTarget && this.lockedTargetId === bestTarget.id) {
+      const off = getWeakSpotOffset(bestTarget.species);
+      this.getWeakSpotWorldPos(bestTarget, _v1);
+      _proj.copy(_v1).project(this.camera);
+      if (_proj.z >= -1 && _proj.z <= 1) {
+        weakSpotReticle = {
+          x: (_proj.x * 0.5 + 0.5) * w,
+          y: (-_proj.y * 0.5 + 0.5) * h,
+          labelZh: off.labelZh,
+          distance: Math.round(bestTargetDist),
+        };
       }
     }
 
@@ -1699,6 +1966,8 @@ export class PrimalValleyEngine {
             distance: Math.round(bestTargetDist),
           }
         : null,
+      lockedTargetId: this.lockedTargetId,
+      weakSpotReticle,
       radar,
       popups: projectedPopups,
       bannerText: this.bannerText,
@@ -1750,6 +2019,7 @@ export class PrimalValleyEngine {
     const dt = Math.min(0.05, Math.max(0.001, rawDt));
 
     this.stepSimulation(dt);
+    this.terrain.updateWaterReflection(this.renderer, this.scene, this.camera);
     this.renderer.render(this.scene, this.camera);
 
     this.hudEmitAccum += dt;
@@ -1771,7 +2041,7 @@ export class PrimalValleyEngine {
   }
 
   private onKeyDown = (e: KeyboardEvent): void => {
-    if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) {
+    if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'Tab'].includes(e.code)) {
       e.preventDefault();
     }
 
@@ -1814,6 +2084,10 @@ export class PrimalValleyEngine {
       this.setStance('spear');
     } else if (e.code === 'Digit2') {
       this.setStance('javelin');
+    } else if (e.code === 'Tab') {
+      this.toggleLockOn(true);
+    } else if (e.code === 'KeyX') {
+      this.toggleLockOn(false);
     } else if (e.code === 'KeyV') {
       this.camMode = this.camMode === 'wide' ? 'close' : 'wide';
       this.emitHud();
@@ -1893,7 +2167,9 @@ export class PrimalValleyEngine {
     el.removeEventListener('contextmenu', this.onContextMenu);
 
     this.clearDinos();
+    this.glbHunterRig?.dispose();
     this.playerRig.dispose();
+    this.atmosphere.dispose();
     this.flora.dispose();
     this.terrain.dispose();
     this.mudSystem.dispose();

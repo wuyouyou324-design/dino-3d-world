@@ -12,6 +12,7 @@ interface GameHudProps {
   onHeal: () => void;
   onPrimaryAttack: () => void;
   onDodge: () => void;
+  onToggleLock: () => void;
   onVirtualMove: (x: number, z: number) => void;
 }
 
@@ -217,6 +218,7 @@ export function GameHud({
   onHeal,
   onPrimaryAttack,
   onDodge,
+  onToggleLock,
   onVirtualMove,
 }: GameHudProps) {
   // Delayed trailing damage ghost bar for player HP
@@ -248,18 +250,40 @@ export function GameHud({
         />
       )}
 
+      {/* Amber weak-spot lock-on diamond reticle */}
+      {hud.weakSpotReticle && (
+        <div
+          className="fixed pointer-events-none flex flex-col items-center gap-1"
+          style={{
+            left: `${hud.weakSpotReticle.x}px`,
+            top: `${hud.weakSpotReticle.y}px`,
+            transform: 'translate(-50%, -50%)',
+          }}
+        >
+          <div className="relative w-10 h-10 flex items-center justify-center">
+            <span className="absolute inset-0 rotate-45 border-2 border-[#ffc857] shadow-[0_0_10px_rgba(255,192,70,0.65)]" />
+            <span className="w-1.5 h-1.5 rounded-full bg-[#ffe699]" />
+          </div>
+          <span className="text-[10px] font-bold tracking-[0.08em] text-[#ffe28a] hud-text-shadow whitespace-nowrap">
+            弱點 · {hud.weakSpotReticle.labelZh}
+          </span>
+        </div>
+      )}
+
       {/* Projected 3D floating damage & heal numbers */}
       {hud.popups.map((p) => (
         <div
           key={p.id}
-          className={`fixed font-bold tabular-nums pointer-events-none hud-text-shadow ${
+          className={`fixed flex flex-col items-center font-bold tabular-nums pointer-events-none hud-text-shadow ${
             p.isHeal
               ? 'text-lg text-[#7ee387]'
               : p.isPlayerHurt
                 ? 'text-xl text-[#ff6b52]'
-                : p.crit
-                  ? 'text-2xl text-[#ffd059]'
-                  : 'text-base text-[#f7f0e0]'
+                : p.isWeakSpot
+                  ? 'text-[26px] text-[#ffe066]'
+                  : p.crit
+                    ? 'text-2xl text-[#ffd059]'
+                    : 'text-base text-[#f7f0e0]'
           }`}
           style={{
             left: `${p.x}px`,
@@ -267,7 +291,10 @@ export function GameHud({
             transform: 'translate(-50%, -50%)',
           }}
         >
-          {p.isHeal ? `+${p.value}` : p.isPlayerHurt ? `-${p.value}` : p.value}
+          {p.isWeakSpot && (
+            <span className="text-[9px] tracking-[0.14em] text-[#fff0a8] -mb-1">弱點</span>
+          )}
+          <span>{p.isHeal ? `+${p.value}` : p.isPlayerHurt ? `-${p.value}` : p.value}</span>
         </div>
       ))}
 
@@ -287,8 +314,8 @@ export function GameHud({
       )}
 
       {/* TOP-LEFT CLUSTER: Vitality, Stamina, Tonic & Weapon Stance */}
-      <div className="fixed top-3 left-3 sm:top-5 sm:left-5 flex flex-col gap-1.5 sm:gap-2.5 max-w-[200px] sm:max-w-[260px]">
-        <div className="hud-panel px-2.5 py-1.5 sm:px-3.5 sm:py-2.5 rounded-sm">
+      <div className="fixed top-3 left-3 sm:top-5 sm:left-5 flex flex-col gap-1.5 sm:gap-2.5 max-w-[220px] sm:max-w-[400px]">
+        <div className="hud-panel w-fit px-2.5 py-1.5 sm:px-3.5 sm:py-2.5 rounded-sm">
           <div className="flex items-baseline justify-between mb-1">
             <span className="text-[10px] tracking-[0.16em] text-[#d8cbb2]/80">生命</span>
             <span className="text-xs sm:text-sm font-bold tabular-nums text-[#f7f0e0]">
@@ -316,7 +343,7 @@ export function GameHud({
         </div>
 
         {/* Interactive weapon & healing slots */}
-        <div className="flex items-center gap-1.5 pointer-events-auto">
+        <div className="flex flex-wrap items-center gap-1.5 pointer-events-auto">
           <button
             type="button"
             tabIndex={-1}
@@ -357,6 +384,22 @@ export function GameHud({
             aria-label="使用回復草藥 [R]"
           >
             [R] 藥 {hud.tonics}
+          </button>
+          <button
+            type="button"
+            tabIndex={-1}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onToggleLock();
+            }}
+            className={`px-2.5 py-1.5 text-[11px] font-medium rounded-sm cursor-pointer transition-colors whitespace-nowrap ${
+              hud.lockedTargetId !== null
+                ? 'hud-panel-amber text-[#ffe28a]'
+                : 'hud-panel text-[#c9bda6]/85 hover:text-[#f7f0e0]'
+            }`}
+            aria-label="切換目標鎖定 [Tab]"
+          >
+            [Tab] {hud.lockedTargetId !== null ? '已鎖定' : '鎖定'}
           </button>
         </div>
       </div>
@@ -461,14 +504,26 @@ export function GameHud({
           hud.hasMoved ? 'opacity-40' : 'opacity-90'
         }`}
       >
-        WASD 移動 · 滑鼠拖曳／Q・E 轉向 · 左鍵／J 攻擊 · 右鍵／K 重擊 · C 閃避 · Space 跳躍 · V 遠近視角
+        WASD 移動 · 滑鼠拖曳／Q・E 轉向 · Tab 鎖定 · 左鍵／J 攻擊 · 右鍵／K 重擊 · C 閃避 · Space 跳躍 · V 遠近視角
       </div>
 
       {/* MOBILE TOUCH CONTROLS (hidden on desktop) */}
       <div className="md:hidden fixed bottom-5 left-5 right-5 flex items-end justify-between pointer-events-none">
         <VirtualJoystick onMove={onVirtualMove} />
 
-        <div className="flex items-center gap-2.5 pointer-events-auto">
+        <div className="flex items-center gap-2 pointer-events-auto">
+          <button
+            type="button"
+            onPointerDown={(e) => {
+              e.preventDefault();
+              onToggleLock();
+            }}
+            className={`w-12 h-12 rounded-full text-[11px] font-bold active:scale-95 transition-transform touch-none select-none ${
+              hud.lockedTargetId !== null ? 'hud-panel-amber text-[#ffe28a]' : 'hud-panel text-[#f3ead8]'
+            }`}
+          >
+            鎖定
+          </button>
           <button
             type="button"
             onPointerDown={(e) => {

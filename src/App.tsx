@@ -76,6 +76,7 @@ export default function App() {
           onHeal={() => engineRef.current?.triggerHeal()}
           onPrimaryAttack={() => engineRef.current?.triggerPrimaryAction()}
           onDodge={() => engineRef.current?.triggerDodge()}
+          onToggleLock={() => engineRef.current?.toggleLockOn(true)}
           onVirtualMove={(x, z) => engineRef.current?.setVirtualMove(x, z)}
         />
       )}

@@ -202,6 +202,7 @@ export interface DamagePopup {
   y: number;
   value: number;
   crit: boolean;
+  isWeakSpot?: boolean;
   isHeal?: boolean;
   isPlayerHurt?: boolean;
 }
@@ -244,6 +245,8 @@ export interface HudSnapshot {
   playerZ: number;
   playerYaw: number;
   target: ActiveTargetHud | null;
+  lockedTargetId: number | null;
+  weakSpotReticle: { x: number; y: number; labelZh: string; distance: number } | null;
   radar: RadarEntity[];
   popups: DamagePopup[];
   bannerText: string | null;
