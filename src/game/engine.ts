@@ -186,7 +186,7 @@ export class PrimalValleyEngine {
   private readonly dinos: DinoActor[] = [];
   private readonly javelins: JavelinProjectile[] = [];
   private readonly popups: WorldPopup[] = [];
-  private readonly tokenPool = new AttackTokenPool(2);
+  private readonly tokenPool = new AttackTokenPool(1);
   private readonly telegraphRing: THREE.Mesh;
 
   // Game state
@@ -597,31 +597,31 @@ export class PrimalValleyEngine {
       this.glbHunterRig.root.rotation.y = this.pYaw;
     }
 
-    // Carefully composed living ecosystem across distinct valley biomes
+    // Spread living ecosystem across distinct distant territories so dinosaurs never swarm the player
     let id = 1;
     // Gentle giant Brachiosaurus framing the spawn vista across the mudflat!
     this.spawnDino(id++, 'brachiosaurus', -11, -3, 1.35);
-    this.spawnDino(id++, 'brachiosaurus', 36, -12, -2.1);
+    this.spawnDino(id++, 'brachiosaurus', 44, -18, -2.1);
 
-    // Defensive Triceratops herd on western meadow
-    this.spawnDino(id++, 'triceratops', -22, 8, 1.05);
-    this.spawnDino(id++, 'triceratops', -34, -18, 2.2);
-    this.spawnDino(id++, 'triceratops', 26, 22, -1.2);
+    // Defensive Triceratops spread wide across outer meadows
+    this.spawnDino(id++, 'triceratops', -42, 10, 1.05);
+    this.spawnDino(id++, 'triceratops', -48, -28, 2.2);
+    this.spawnDino(id++, 'triceratops', 46, 30, -1.2);
 
-    // Skittish Parasaurolophus herd angled in 3/4 profile along eastern riverbank
-    this.spawnDino(id++, 'parasaurolophus', 15, 2, -1.35);
-    this.spawnDino(id++, 'parasaurolophus', 21, -2, -1.65);
-    this.spawnDino(id++, 'parasaurolophus', -18, -28, 0.4);
+    // Skittish Parasaurolophus scattered along riverbank & western glade
+    this.spawnDino(id++, 'parasaurolophus', 18, 3, -1.35);
+    this.spawnDino(id++, 'parasaurolophus', 29, -8, -1.65);
+    this.spawnDino(id++, 'parasaurolophus', -26, -34, 0.4);
 
-    // Agile Velociraptor flanking packs
-    this.spawnDino(id++, 'velociraptor', 20, -18, 2.4);
-    this.spawnDino(id++, 'velociraptor', 26, -23, 2.1);
-    this.spawnDino(id++, 'velociraptor', -38, 24, 0.9);
-    this.spawnDino(id++, 'velociraptor', -42, 18, 1.1);
+    // Solo scattered Velociraptor scouts (no tight pack clustering)
+    this.spawnDino(id++, 'velociraptor', 38, -26, 2.4);
+    this.spawnDino(id++, 'velociraptor', 52, 8, 2.1);
+    this.spawnDino(id++, 'velociraptor', -52, 32, 0.9);
+    this.spawnDino(id++, 'velociraptor', -18, -58, 1.1);
 
-    // 2 Apex T-Rex bosses angled dramatically under the northern stone arch
-    this.spawnDino(id++, 'trex', 5, -34, 0.85);
-    this.spawnDino(id++, 'trex', -28, -48, 0.65);
+    // 2 Apex T-Rex bosses far apart (northern stone arch & far northwest canyon)
+    this.spawnDino(id++, 'trex', 6, -42, 0.85);
+    this.spawnDino(id++, 'trex', -46, -54, 0.65);
     this.apexTotal = 2;
   }
 
@@ -1479,9 +1479,9 @@ export class PrimalValleyEngine {
       const dzToP = this.pz - d.z;
       const distToP = Math.hypot(dxToP, dzToP);
 
-      // Token management for fair combat coordination
+      // Token management: only 1 dinosaur attacks at a time so player never gets gang-tackled
       if (spec.requiresToken && d.state !== 'telegraph' && d.state !== 'attack') {
-        if (distToP <= spec.attackRange * 1.15 && (d.aggro || d.species === 'trex' || d.species === 'velociraptor')) {
+        if (distToP <= spec.attackRange * 1.05 && (d.aggro || distToP <= spec.detectRange)) {
           this.tokenPool.tryAcquire(d.id);
         }
       }
@@ -1507,9 +1507,14 @@ export class PrimalValleyEngine {
         d.didHitThisAttack = false;
         if (decision.attackKind !== 'none') d.attackKind = decision.attackKind;
 
+        if (d.state === 'patrol' || d.state === 'graze') {
+          if (distToP > spec.detectRange * 1.45) {
+            d.aggro = false;
+          }
+        }
         if (d.state === 'patrol') {
           const ang = Math.random() * Math.PI * 2;
-          const r = 10 + Math.random() * 20;
+          const r = 8 + Math.random() * 14;
           d.patrolX = THREE.MathUtils.clamp(d.homeX + Math.cos(ang) * r, -78, 78);
           d.patrolZ = THREE.MathUtils.clamp(d.homeZ + Math.sin(ang) * r, -78, 78);
         }
@@ -1548,7 +1553,7 @@ export class PrimalValleyEngine {
         desiredVZ = 0;
       } else if (d.state === 'alert') {
         targetYaw = Math.atan2(dxToP, dzToP);
-        if (d.stateTimer > 2.2 && distToP < 12) d.aggro = true;
+        if (d.stateTimer > 4.0 && distToP < 9.5) d.aggro = true;
       } else if (d.state === 'flee') {
         const fx = -dxToP / (distToP || 1);
         const fz = -dzToP / (distToP || 1);
@@ -1562,17 +1567,20 @@ export class PrimalValleyEngine {
         desiredVZ = cz * spec.runSpeed;
         targetYaw = Math.atan2(cx, cz);
       } else if (d.state === 'orbit') {
-        // Raptor intelligent flanking orbit!
+        // Slower, clumsier circling so player can easily read and react
         const nx = dxToP / (distToP || 1);
         const nz = dzToP / (distToP || 1);
         const tanX = -nz * d.orbitDir;
         const tanZ = nx * d.orbitDir;
-        const pull = distToP > 8.5 ? 0.55 : distToP < 5.2 ? -0.4 : 0.1;
-        desiredVX = (tanX + nx * pull) * (spec.runSpeed * 0.88);
-        desiredVZ = (tanZ + nz * pull) * (spec.runSpeed * 0.88);
+        const pull = distToP > 8.5 ? 0.45 : distToP < 5.5 ? -0.45 : 0.05;
+        desiredVX = (tanX + nx * pull) * (spec.runSpeed * 0.68);
+        desiredVZ = (tanZ + nz * pull) * (spec.runSpeed * 0.68);
         targetYaw = Math.atan2(dxToP, dzToP);
       } else if (d.state === 'telegraph') {
-        targetYaw = Math.atan2(dxToP, dzToP);
+        // Lock attack aim early (first 35% of wind-up) so players can sidestep easily
+        if (d.stateTimer < spec.telegraphDuration * 0.35) {
+          targetYaw = Math.atan2(dxToP, dzToP);
+        }
         // Show clear crimson warning ring beneath player/impact zone
         if (!telegraphRingVisible && distToP < 24) {
           telegraphRingVisible = true;
@@ -1588,14 +1596,14 @@ export class PrimalValleyEngine {
         const fwdX = Math.sin(d.yaw);
         const fwdZ = Math.cos(d.yaw);
         if (d.attackKind === 'horn_charge') {
-          desiredVX = fwdX * spec.runSpeed * 1.42;
-          desiredVZ = fwdZ * spec.runSpeed * 1.42;
+          desiredVX = fwdX * spec.runSpeed * 1.12;
+          desiredVZ = fwdZ * spec.runSpeed * 1.12;
         } else if (d.attackKind === 'pounce') {
-          desiredVX = fwdX * spec.runSpeed * 1.38;
-          desiredVZ = fwdZ * spec.runSpeed * 1.38;
+          desiredVX = fwdX * spec.runSpeed * 1.15;
+          desiredVZ = fwdZ * spec.runSpeed * 1.15;
         } else if (d.attackKind === 'bite_lunge') {
-          desiredVX = fwdX * spec.runSpeed * 0.85;
-          desiredVZ = fwdZ * spec.runSpeed * 0.85;
+          desiredVX = fwdX * spec.runSpeed * 0.72;
+          desiredVZ = fwdZ * spec.runSpeed * 0.72;
         }
 
         // Hit detection during attack window
@@ -1649,12 +1657,12 @@ export class PrimalValleyEngine {
       d.x += d.vx * dt;
       d.z += d.vz * dt;
 
-      // Keep dinos separated softly so herds never clip inside each other
+      // Keep dinos well separated so they never cluster together or overlap
       for (const other of this.dinos) {
         if (other.id <= d.id || other.state === 'ko') continue;
         const ox = d.x - other.x;
         const oz = d.z - other.z;
-        const minSep = (spec.bodyRadius + SPECIES_SPECS[other.species].bodyRadius) * 0.85;
+        const minSep = (spec.bodyRadius + SPECIES_SPECS[other.species].bodyRadius) * 1.4 + 4.0;
         const od = Math.hypot(ox, oz);
         if (od < minSep && od > 0.001) {
           const push = ((minSep - od) / od) * 0.5;

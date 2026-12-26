@@ -86,11 +86,11 @@ test('dinosaur AI respects distinct species personalities', () => {
   });
   assert.equal(raptorFlank.nextState, 'orbit');
 
-  // T-Rex actively chases and telegraphs when close with token
+  // T-Rex actively chases when close inside its reduced detect range, and telegraphs with token
   const trexChase = evaluateDinoAI({
     species: 'trex',
     state: 'patrol',
-    distToPlayer: 28,
+    distToPlayer: 14,
     hpRatio: 1,
     aggro: false,
     hasToken: false,
@@ -98,6 +98,19 @@ test('dinosaur AI respects distinct species personalities', () => {
     stateTimer: 2,
   });
   assert.equal(trexChase.nextState, 'chase');
+
+  // T-Rex gives up chase if player moves far outside its leash range
+  const trexDisengage = evaluateDinoAI({
+    species: 'trex',
+    state: 'chase',
+    distToPlayer: 40,
+    hpRatio: 1,
+    aggro: true,
+    hasToken: false,
+    playerSprinting: false,
+    stateTimer: 2,
+  });
+  assert.equal(trexDisengage.nextState, 'patrol');
 
   const trexTelegraph = evaluateDinoAI({
     species: 'trex',

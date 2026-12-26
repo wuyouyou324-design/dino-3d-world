@@ -212,7 +212,10 @@ export function evaluateDinoAI(input: AIDecisionInput): AIDecisionOutput {
       if (species === 'velociraptor') {
         return { nextState: 'orbit', attackKind: 'none', releaseToken: true };
       }
-      if (aggro || distToPlayer < spec.detectRange * 1.2) {
+      if (aggro && distToPlayer <= spec.detectRange * 1.45) {
+        return { nextState: 'chase', attackKind: 'none', releaseToken: true };
+      }
+      if (distToPlayer < spec.detectRange) {
         return { nextState: 'chase', attackKind: 'none', releaseToken: true };
       }
       return { nextState: 'patrol', attackKind: 'none', releaseToken: true };
@@ -235,7 +238,7 @@ export function evaluateDinoAI(input: AIDecisionInput): AIDecisionOutput {
     if (distToPlayer <= spec.attackRange) {
       return { nextState: 'telegraph', attackKind: 'seismic_stomp', releaseToken: false };
     }
-    if (distToPlayer > 36) {
+    if (distToPlayer > 28) {
       return { nextState: 'graze', attackKind: 'none', releaseToken: true };
     }
     return { nextState: 'chase', attackKind: 'none', releaseToken: true };
@@ -260,42 +263,51 @@ export function evaluateDinoAI(input: AIDecisionInput): AIDecisionOutput {
   }
 
   if (species === 'triceratops') {
-    // Territorial defender: alerts at close range, charges when provoked or player trespasses
+    // Territorial defender: alerts at close range, loses interest easily if you step back
     const alertDist = spec.detectRange;
     if (!aggro && distToPlayer > alertDist) {
-      if (state === 'graze' && stateTimer > 6.0) return { nextState: 'patrol', attackKind: 'none', releaseToken: true };
-      if (state === 'patrol' && stateTimer > 8.0) return { nextState: 'graze', attackKind: 'none', releaseToken: true };
+      if (state === 'graze' && stateTimer > 6.5) return { nextState: 'patrol', attackKind: 'none', releaseToken: true };
+      if (state === 'patrol' && stateTimer > 8.5) return { nextState: 'graze', attackKind: 'none', releaseToken: true };
       return { nextState: state === 'idle' ? 'graze' : state, attackKind: 'none', releaseToken: true };
     }
-    if (!aggro && distToPlayer > 9.5) {
+    if (aggro && distToPlayer > spec.detectRange * 1.65) {
+      return { nextState: 'graze', attackKind: 'none', releaseToken: true };
+    }
+    if (!aggro && distToPlayer > 8.5) {
       return { nextState: 'alert', attackKind: 'none', releaseToken: true };
     }
-    if (distToPlayer <= spec.attackRange && hasToken) {
+    if (distToPlayer <= spec.attackRange && hasToken && stateTimer > 0.6) {
       return { nextState: 'telegraph', attackKind: 'horn_charge', releaseToken: false };
     }
     return { nextState: 'chase', attackKind: 'none', releaseToken: true };
   }
 
   if (species === 'velociraptor') {
-    // Agile pack hunter: stalks/orbits sideways to flank, then crouches & leaps
+    // Clumsier scout: circles hesitantly before leaping and gives up easily at range
     if (!aggro && distToPlayer > spec.detectRange) {
-      if (state === 'patrol' && stateTimer > 5.5) return { nextState: 'stalk', attackKind: 'none', releaseToken: true };
+      if (state === 'patrol' && stateTimer > 7.5) return { nextState: 'stalk', attackKind: 'none', releaseToken: true };
       return { nextState: 'patrol', attackKind: 'none', releaseToken: true };
     }
-    if (distToPlayer > 14.5) {
+    if (aggro && distToPlayer > spec.detectRange * 1.7) {
+      return { nextState: 'patrol', attackKind: 'none', releaseToken: true };
+    }
+    if (distToPlayer > 12.5) {
       return { nextState: 'chase', attackKind: 'none', releaseToken: true };
     }
-    if (distToPlayer <= spec.attackRange && hasToken && stateTimer > 0.9) {
+    if (distToPlayer <= spec.attackRange && hasToken && stateTimer > 1.8) {
       return { nextState: 'telegraph', attackKind: 'pounce', releaseToken: false };
     }
     return { nextState: 'orbit', attackKind: 'none', releaseToken: true };
   }
 
-  // Apex T-Rex: relentlessly patrols, spots from far away, roars/chases, bites & stomps
+  // Apex T-Rex: big, slower to notice and gives up chase if player retreats far away
   if (!aggro && distToPlayer > spec.detectRange) {
     return { nextState: 'patrol', attackKind: 'none', releaseToken: true };
   }
-  if (distToPlayer <= spec.attackRange && hasToken) {
+  if (aggro && distToPlayer > spec.detectRange * 1.85) {
+    return { nextState: 'patrol', attackKind: 'none', releaseToken: true };
+  }
+  if (distToPlayer <= spec.attackRange && hasToken && stateTimer > 0.45) {
     const kind: AttackKind = distToPlayer < 4.5 ? 'seismic_stomp' : 'bite_lunge';
     return { nextState: 'telegraph', attackKind: kind, releaseToken: false };
   }
