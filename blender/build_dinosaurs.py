@@ -1022,8 +1022,8 @@ def build_trex():
                 (0.0, -2.18, base_y + 0.32),
             ],
             lambda t: (
-                lerp(0.88, 0.82, abs(t - 0.50)) + math.sin(t * math.pi) * 0.44,
-                lerp(0.96, 0.90, abs(t - 0.48)) + math.sin(t * math.pi) * 0.62,
+                lerp(0.92, 0.86, abs(t - 0.50)) + math.sin(t * math.pi) * 0.50,
+                lerp(1.00, 0.94, abs(t - 0.48)) + math.sin(t * math.pi) * 0.66,
             ),
             tubular_segs=22, radial_segs=16, cross_mod_fn=trex_torso_cross, mat=skin_mat,
         )
@@ -1050,14 +1050,14 @@ def build_trex():
         make_organic_tube_obj(
             "trex_tail",
             [
-                (0.0, 1.35, base_y + 0.06),
-                (0.0, 3.45, base_y + 0.14),
-                (0.0, 5.65, base_y + 0.02),
-                (0.0, 7.85, base_y - 0.22),
+                (0.0, 1.35, base_y + 0.08),
+                (0.0, 3.45, base_y + 0.22),
+                (0.0, 5.65, base_y + 0.20),
+                (0.0, 7.95, base_y + 0.10),
             ],
             lambda t: (
-                lerp(0.84, 0.075, t ** 0.86),
-                lerp(1.02, 0.095, t ** 0.86),
+                lerp(0.90, 0.075, t ** 0.86),
+                lerp(1.08, 0.095, t ** 0.86),
             ),
             tubular_segs=22, radial_segs=14, mat=skin_mat,
         )
@@ -1316,21 +1316,25 @@ def build_trex():
         ("foot_R", joints_r["foot"], joints_r["foot"] + Vector((0, -0.65, 0)), "ankle_R"),
     ]
 
-    # Bias side-isolation so left/right legs never pull on the opposite leg!
+    # Bias side-isolation and hip-vs-torso separation so leg swings never warp the belly!
     def biped_bias(bn, p, d):
         if bn.endswith("_L") and p.x < -0.05:
-            return d + 2.5
+            return d + 3.2
         if bn.endswith("_R") and p.x > 0.05:
-            return d + 2.5
+            return d + 3.2
+        if bn.startswith(("thigh_", "shin_", "ankle_", "foot_")) and p.z > base_y + 0.25:
+            return d + 2.2
+        if bn == "body" and p.z < base_y - 0.65:
+            return d + 2.0
         return d
 
     weighted = [
         {
-            "obj": body_obj, "mode": "smooth", "sigma": 0.72, "bias_fn": biped_bias,
+            "obj": body_obj, "mode": "smooth", "sigma": 0.56, "bias_fn": biped_bias,
             "bones": ["body", "tail", "tail_mid", "neck", "head", "thigh_L", "shin_L", "ankle_L", "foot_L", "thigh_R", "shin_R", "ankle_R", "foot_R"],
         },
         {"obj": jaw_obj, "mode": "rigid", "bone": "jaw"},
-        {"obj": accent_obj, "mode": "smooth", "bones": ["body", "tail", "neck"], "sigma": 0.65},
+        {"obj": accent_obj, "mode": "smooth", "bones": ["body", "tail", "neck"], "sigma": 0.55},
         {"obj": arm_claws_obj, "mode": "rigid", "bone": "body"},
         {"obj": foot_l_claws_obj, "mode": "rigid", "bone": "foot_L"},
         {"obj": foot_r_claws_obj, "mode": "rigid", "bone": "foot_R"},
@@ -1402,11 +1406,11 @@ def build_velociraptor():
         make_organic_tube_obj(
             "raptor_skull",
             [
-                (0, head_base.y + 0.12, head_base.z),
-                (0, head_base.y - 0.42, head_base.z + 0.05),
-                (0, head_base.y - 0.96, head_base.z - 0.04),
+                (0, head_base.y + 0.14, head_base.z + 0.01),
+                (0, head_base.y - 0.44, head_base.z + 0.02),
+                (0, head_base.y - 1.00, head_base.z + 0.04),
             ],
-            lambda t: (lerp(0.23, 0.088, t), lerp(0.22, 0.095, t)),
+            lambda t: (lerp(0.24, 0.075, t), lerp(0.22, 0.080, t)),
             tubular_segs=12, radial_segs=10, mat=skin_mat,
         )
     )
@@ -1426,16 +1430,16 @@ def build_velociraptor():
                 tubular_segs=8, radial_segs=8, mat=skin_mat,
             )
         )
-        # Layered sculpted airfoil primary feathers on each wing-arm!
-        for fi in range(6):
+        # Layered swept-back avian wing-arm primary feathers hugging the folded forearm!
+        for fi in range(7):
             fb = make_feather_blade(
                 f"raptor_wfeather_{s}_{fi}",
-                length=0.46 + fi * 0.04, width=0.12, thickness=0.028,
-                bend_down=0.05, curve_side=s * 0.04,
+                length=0.44 + fi * 0.045, width=0.115, thickness=0.026,
+                bend_down=0.04, curve_side=s * 0.04,
                 mat=(feather_mat if fi % 2 == 0 else feather_tip_mat),
             )
-            fb.location = (ax + s * 0.05, ay + 0.02 + fi * 0.05, az - 0.16 - fi * 0.045)
-            fb.rotation_euler = (0.35 - fi * 0.08, s * 0.3, s * 0.18)
+            fb.location = (ax + s * (0.04 + fi * 0.008), ay - 0.06 + fi * 0.055, az - 0.12 - fi * 0.028)
+            fb.rotation_euler = (-0.08 - fi * 0.04, s * 0.18, s * math.radians(-16 - fi * 3))
             feathers.append(fb)
 
     # Lush sculpted tail feather fan (curved tapered blades radiating symmetrically!)
@@ -1561,18 +1565,20 @@ def build_velociraptor():
 
     def biped_bias(bn, p, d):
         if bn.endswith("_L") and p.x < -0.03:
-            return d + 1.5
+            return d + 2.2
         if bn.endswith("_R") and p.x > 0.03:
-            return d + 1.5
+            return d + 2.2
+        if bn.startswith(("thigh_", "shin_", "ankle_", "foot_")) and p.z > base_y + 0.10:
+            return d + 1.4
         return d
 
     weighted = [
         {
-            "obj": body_obj, "mode": "smooth", "sigma": 0.34, "bias_fn": biped_bias,
+            "obj": body_obj, "mode": "smooth", "sigma": 0.25, "bias_fn": biped_bias,
             "bones": ["body", "tail", "tail_mid", "neck", "head", "thigh_L", "shin_L", "ankle_L", "foot_L", "thigh_R", "shin_R", "ankle_R", "foot_R"],
         },
         {"obj": jaw_obj, "mode": "rigid", "bone": "jaw"},
-        {"obj": tail_feathers_obj, "mode": "smooth", "bones": ["tail", "tail_mid"], "sigma": 0.45},
+        {"obj": tail_feathers_obj, "mode": "smooth", "bones": ["tail", "tail_mid"], "sigma": 0.42},
         {"obj": wing_feathers_obj, "mode": "rigid", "bone": "body"},
         {"obj": crest_obj, "mode": "rigid", "bone": "head"},
         {"obj": foot_l_claws_obj, "mode": "rigid", "bone": "foot_L"},
@@ -1619,8 +1625,8 @@ def build_triceratops():
     skin_parts.append(
         make_organic_tube_obj(
             "trike_tail",
-            [(0, 1.45, base_y + 0.04), (0, 3.05, base_y - 0.22), (0, 4.55, base_y - 0.52)],
-            lambda t: (lerp(0.66, 0.09, t), lerp(0.68, 0.09, t)),
+            [(0, 1.45, base_y + 0.08), (0, 3.05, base_y - 0.08), (0, 4.55, base_y - 0.26)],
+            lambda t: (lerp(0.68, 0.095, t), lerp(0.70, 0.095, t)),
             tubular_segs=14, radial_segs=12, mat=skin_mat,
         )
     )
@@ -1649,18 +1655,18 @@ def build_triceratops():
     )
     skin_parts.append(skull_part)
 
-    # Bowed muscular forelimbs & taller straighter hindlimbs
+    # Semi-columnar muscular forelimbs (mildly averted elbows, authentic ceratopsian stance) & hindlimbs
     fl_skin, fl_claws, fl_j = build_pillar_leg_parts(
-        (0.74, -0.92, base_y - 0.08), 0.86, 0.84, 0.40, 0.29, 0.22, (0.66, 0.18, 0.70), 3, 1, True, skin_mat, horn_mat, "trike_FL",
+        (0.72, -0.92, base_y - 0.08), 0.86, 0.84, 0.40, 0.29, 0.12, (0.66, 0.18, 0.70), 3, 1, True, skin_mat, horn_mat, "trike_FL",
     )
     fr_skin, fr_claws, fr_j = build_pillar_leg_parts(
-        (-0.74, -0.92, base_y - 0.08), 0.86, 0.84, 0.40, 0.29, 0.22, (0.66, 0.18, 0.70), 3, -1, True, skin_mat, horn_mat, "trike_FR",
+        (-0.72, -0.92, base_y - 0.08), 0.86, 0.84, 0.40, 0.29, 0.12, (0.66, 0.18, 0.70), 3, -1, True, skin_mat, horn_mat, "trike_FR",
     )
     bl_skin, bl_claws, bl_j = build_pillar_leg_parts(
-        (0.74, 1.08, base_y - 0.04), 0.92, 0.82, 0.48, 0.32, 0.08, (0.72, 0.20, 0.76), 3, 1, False, skin_mat, horn_mat, "trike_BL",
+        (0.72, 1.08, base_y - 0.04), 0.92, 0.82, 0.48, 0.32, 0.06, (0.72, 0.20, 0.76), 3, 1, False, skin_mat, horn_mat, "trike_BL",
     )
     br_skin, br_claws, br_j = build_pillar_leg_parts(
-        (-0.74, 1.08, base_y - 0.04), 0.92, 0.82, 0.48, 0.32, 0.08, (0.72, 0.20, 0.76), 3, -1, False, skin_mat, horn_mat, "trike_BR",
+        (-0.72, 1.08, base_y - 0.04), 0.92, 0.82, 0.48, 0.32, 0.06, (0.72, 0.20, 0.76), 3, -1, False, skin_mat, horn_mat, "trike_BR",
     )
     skin_parts.extend(fl_skin + fr_skin + bl_skin + br_skin)
 
@@ -1800,18 +1806,20 @@ def build_triceratops():
 
     def quad_bias(bn, p, d):
         if bn.endswith("_L") and p.x < -0.05:
-            return d + 2.5
+            return d + 3.0
         if bn.endswith("_R") and p.x > 0.05:
-            return d + 2.5
+            return d + 3.0
         if bn.startswith("front_") and p.y > 0.15:
-            return d + 2.0
+            return d + 2.5
         if bn.startswith("rear_") and p.y < -0.15:
+            return d + 2.5
+        if bn.startswith(("front_", "rear_")) and p.z > base_y + 0.18:
             return d + 2.0
         return d
 
     weighted = [
         {
-            "obj": body_obj, "mode": "smooth", "sigma": 0.68, "bias_fn": quad_bias,
+            "obj": body_obj, "mode": "smooth", "sigma": 0.48, "bias_fn": quad_bias,
             "bones": [b[0] for b in bone_defs],
         },
         {"obj": frill_obj, "mode": "rigid", "bone": "head"},
@@ -1860,10 +1868,10 @@ def build_brachiosaurus():
         make_organic_tube_obj(
             "brachio_tail",
             [
-                (0, 1.95, base_y - 0.40),
-                (0, 5.45, base_y - 0.95),
-                (0, 8.55, base_y - 1.75),
-                (0, 11.15, base_y - 2.25),
+                (0, 1.95, base_y - 0.34),
+                (0, 5.15, base_y - 0.62),
+                (0, 8.05, base_y - 0.96),
+                (0, 10.45, base_y - 1.15),
             ],
             lambda t: (lerp(1.16, 0.14, t), lerp(1.18, 0.14, t)),
             tubular_segs=20, radial_segs=12, mat=skin_mat,
@@ -1993,20 +2001,22 @@ def build_brachiosaurus():
 
     def quad_bias(bn, p, d):
         if bn.endswith("_L") and p.x < -0.1:
-            return d + 4.0
+            return d + 4.5
         if bn.endswith("_R") and p.x > 0.1:
-            return d + 4.0
+            return d + 4.5
         if bn.startswith("front_") and p.y > 0.2:
-            return d + 3.5
+            return d + 4.0
         if bn.startswith("rear_") and p.y < -0.2:
+            return d + 4.0
+        if bn.startswith(("front_", "rear_")) and p.z > base_y + 0.55:
             return d + 3.5
         if bn.startswith("neck") and p.z < base_y + 0.5:
-            return d + 4.0
+            return d + 4.5
         return d
 
     weighted = [
         {
-            "obj": body_obj, "mode": "smooth", "sigma": 1.35, "bias_fn": quad_bias,
+            "obj": body_obj, "mode": "smooth", "sigma": 0.92, "bias_fn": quad_bias,
             "bones": [b[0] for b in bone_defs],
         },
         {"obj": eyes_obj, "mode": "rigid", "bone": "head"},
@@ -2176,14 +2186,16 @@ def build_parasaurolophus():
 
     def biped_bias(bn, p, d):
         if bn.endswith("_L") and p.x < -0.04:
-            return d + 2.0
+            return d + 2.8
         if bn.endswith("_R") and p.x > 0.04:
-            return d + 2.0
+            return d + 2.8
+        if bn.startswith(("thigh_", "shin_", "ankle_", "foot_")) and p.z > base_y + 0.20:
+            return d + 1.8
         return d
 
     weighted = [
         {
-            "obj": body_obj, "mode": "smooth", "sigma": 0.56, "bias_fn": biped_bias,
+            "obj": body_obj, "mode": "smooth", "sigma": 0.40, "bias_fn": biped_bias,
             "bones": [b[0] for b in bone_defs],
         },
         {"obj": crest_obj, "mode": "rigid", "bone": "head"},

@@ -255,11 +255,12 @@ export class BlenderDinoLibrary {
     const legs: GlbLegRig[] = [];
     const isQuad = species === 'triceratops' || species === 'brachiosaurus';
     if (isQuad) {
+      // Heavy 4-beat diagonal-sequence lateral walk (authentic sauropod & ceratopsian gait)
       const specs: Array<{ prefix: string; side: -1 | 1; isFront: boolean; phase: number }> = [
-        { prefix: 'front', side: 1, isFront: true, phase: Math.PI },
-        { prefix: 'front', side: -1, isFront: true, phase: 0 },
         { prefix: 'rear', side: 1, isFront: false, phase: 0 },
+        { prefix: 'front', side: 1, isFront: true, phase: Math.PI * 0.72 },
         { prefix: 'rear', side: -1, isFront: false, phase: Math.PI },
+        { prefix: 'front', side: -1, isFront: true, phase: Math.PI * 1.72 },
       ];
       for (const ls of specs) {
         const suffix = ls.side === 1 ? 'L' : 'R';
@@ -402,46 +403,61 @@ export function animateGlbDinosaurRig(
   rig.modelRoot.position.y = THREE.MathUtils.lerp(rig.modelRoot.position.y, 0, 0.14);
   ps.bodyRotZ = THREE.MathUtils.lerp(ps.bodyRotZ, 0, 0.14);
 
-  // Subtle vertical gait bob & breathing applied to root body bone
-  const breath = Math.sin(time * (species === 'brachiosaurus' ? 1.1 : 2.1)) * 0.04;
+  // True inverted-pendulum gait bob (highest at mid-stance vertical leg, lowest at wide stride contact)
+  const isQuad = species === 'triceratops' || species === 'brachiosaurus';
+  const breath = Math.sin(time * (species === 'brachiosaurus' ? 1.05 : 2.0)) * 0.035;
+  const bobAmp = species === 'brachiosaurus' ? 0.05 : species === 'trex' ? 0.11 : species === 'triceratops' ? 0.055 : 0.085;
+  const spreadDrop = isMoving && !isQuad
+    ? Math.sin(walkCycle) * Math.sin(walkCycle) * strideAmp * 0.22 * speedNorm
+    : 0;
   const gaitBob = isMoving
-    ? Math.abs(Math.sin(walkCycle)) * (species === 'brachiosaurus' ? 0.07 : 0.13) * speedNorm
+    ? (Math.cos(walkCycle * 2) * 0.5 + 0.5) * bobAmp * speedNorm - spreadDrop
     : 0;
   rig.modelRoot.position.y = breath + gaitBob;
 
-  // Articulated leg swings with footfall detection for dynamic mud deformation!
+  // Anatomically accurate right-handed (+X left, +Y up, +Z forward) leg swing/stance kinematics:
+  //   hipSwing < 0 swings leg FORWARD (+Z), hipSwing > 0 pulls leg BACKWARD (-Z, stance propulsion!)
   for (const leg of rig.legs) {
     const phase = walkCycle + leg.phaseOffset;
     const s = Math.sin(phase);
     const c = Math.cos(phase);
-    const hipSwing = s * strideAmp;
+    const hipSwing = -s * strideAmp;
     applyBoneRootDelta(leg.thigh, hipSwing, 0, 0);
+
+    // Swing recovery peaks when c > 0 (foot lifting & sweeping forward); straightens smoothly before plant
+    const swingLift = Math.max(0, c);
+    const stanceFlex = Math.max(0, -s) * 0.14;
     if (leg.shin) {
       const kneeBend = isMoving
         ? leg.isDigitigrade
-          ? Math.max(0, -c) * strideAmp * 0.48 - s * strideAmp * 0.14
-          : Math.max(0, -c) * strideAmp * 0.56
+          ? swingLift * strideAmp * 0.90 + stanceFlex * strideAmp
+          : swingLift * strideAmp * 0.68
         : 0;
       applyBoneRootDelta(leg.shin, kneeBend, 0, 0);
     }
     if (leg.ankle) {
-      const ankleBend = isMoving ? Math.max(0, c) * strideAmp * 0.36 - hipSwing * 0.28 : 0;
+      // Avian/theropod intertarsal ankle bends forward (negative X) to clear toes during swing
+      const ankleBend = isMoving
+        ? -swingLift * strideAmp * 0.78 + Math.max(0, s) * strideAmp * 0.22
+        : 0;
       applyBoneRootDelta(leg.ankle, ankleBend, 0, 0);
     }
 
-    if (isMoving && leg.lastSinSign > 0 && s <= 0) {
+    // Footstep contact trigger at exact forward landing (phase crossing +PI/2 where cos flips + -> -)
+    if (isMoving && leg.lastSinSign > 0 && c <= 0) {
       leg.footTracker.getWorldPosition(_vWorld);
       onFootstep(_vWorld.x, _vWorld.z, leg.side);
     }
-    leg.lastSinSign = s;
+    leg.lastSinSign = c;
   }
 
-  // Two-bone organic S-wave tail undulation
-  const tailAmp = isMoving ? 0.14 : 0.06;
-  const tailWave1 = Math.sin(time * 2.1 + walkCycle * 0.5) * tailAmp;
-  const tailWave2 = Math.sin(time * 2.1 + walkCycle * 0.5 - 0.85) * (tailAmp * 1.15);
-  if (rig.tail) applyBoneRootDelta(rig.tail, Math.cos(time * 1.3) * 0.03, tailWave1, 0);
-  if (rig.tailMid) applyBoneRootDelta(rig.tailMid, Math.cos(time * 1.3 - 0.6) * 0.025, tailWave2, 0);
+  // Two-bone organic S-wave tail undulation counter-balancing stride
+  const tailAmp = isMoving ? (species === 'brachiosaurus' ? 0.09 : 0.15) : 0.055;
+  const tailPhase = walkCycle * 0.5 + time * 0.6;
+  const tailWave1 = Math.sin(tailPhase) * tailAmp;
+  const tailWave2 = Math.sin(tailPhase - 0.85) * (tailAmp * 1.15);
+  if (rig.tail) applyBoneRootDelta(rig.tail, Math.cos(time * 1.3) * 0.025, tailWave1, 0);
+  if (rig.tailMid) applyBoneRootDelta(rig.tailMid, Math.cos(time * 1.3 - 0.6) * 0.02, tailWave2, 0);
 
   // Target poses per AI state (exact same sign convention as procedural rig!)
   let tBodyX = isMoving ? 0.04 : 0;

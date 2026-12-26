@@ -1513,10 +1513,17 @@ export class PrimalValleyEngine {
           }
         }
         if (d.state === 'patrol') {
-          const ang = Math.random() * Math.PI * 2;
-          const r = 8 + Math.random() * 14;
-          d.patrolX = THREE.MathUtils.clamp(d.homeX + Math.cos(ang) * r, -78, 78);
-          d.patrolZ = THREE.MathUtils.clamp(d.homeZ + Math.sin(ang) * r, -78, 78);
+          const distHome = Math.hypot(d.homeX - d.x, d.homeZ - d.z);
+          let ang: number;
+          if (distHome > 24) {
+            ang = Math.atan2(d.homeX - d.x, d.homeZ - d.z) + (Math.random() - 0.5) * 0.9;
+          } else {
+            // Bias next waypoint forward along a graceful arc so dinosaurs don't abruptly U-turn
+            ang = d.yaw + (Math.random() - 0.5) * 1.9;
+          }
+          const r = 10 + Math.random() * 14;
+          d.patrolX = THREE.MathUtils.clamp(d.x + Math.sin(ang) * r, -76, 76);
+          d.patrolZ = THREE.MathUtils.clamp(d.z + Math.cos(ang) * r, -76, 76);
         }
         if (d.state === 'telegraph' && d.callCooldown <= 0) {
           this.audio.playDinoCall(d.species, distToP);
@@ -1648,11 +1655,32 @@ export class PrimalValleyEngine {
         }
       }
 
-      // Smooth steering & yaw turn
-      const blend = 1 - Math.exp(-6.5 * dt);
-      d.vx = THREE.MathUtils.lerp(d.vx, desiredVX, blend);
-      d.vz = THREE.MathUtils.lerp(d.vz, desiredVZ, blend);
-      d.yaw += shortestAngleDiff(d.yaw, targetYaw) * Math.min(1, dt * spec.turnSpeed);
+      // Natural forward-facing steering: turn smoothly and propel along body heading (zero crab-walking!)
+      const desiredSpeed = Math.hypot(desiredVX, desiredVZ);
+      const angleErr = shortestAngleDiff(d.yaw, targetYaw);
+      const turnRateMult = d.state === 'flee' ? 1.45 : d.state === 'chase' ? 1.2 : 1.0;
+      d.yaw += angleErr * Math.min(1, dt * spec.turnSpeed * turnRateMult);
+
+      let fwdVX = 0;
+      let fwdVZ = 0;
+      if (desiredSpeed > 0.05) {
+        if (d.state === 'orbit') {
+          // Orbit circles laterally around the player while facing inward
+          fwdVX = desiredVX;
+          fwdVZ = desiredVZ;
+        } else {
+          // Slow gracefully on tight turns, accelerate once nose aligns with heading!
+          const absErr = Math.abs(angleErr);
+          const alignFactor = absErr > Math.PI * 0.65 ? 0.14 : Math.max(0.18, Math.cos(absErr * 0.72));
+          const fwdSpeed = desiredSpeed * alignFactor;
+          fwdVX = Math.sin(d.yaw) * fwdSpeed;
+          fwdVZ = Math.cos(d.yaw) * fwdSpeed;
+        }
+      }
+
+      const blend = 1 - Math.exp(-5.0 * dt);
+      d.vx = THREE.MathUtils.lerp(d.vx, fwdVX, blend);
+      d.vz = THREE.MathUtils.lerp(d.vz, fwdVZ, blend);
 
       d.x += d.vx * dt;
       d.z += d.vz * dt;
@@ -1681,13 +1709,30 @@ export class PrimalValleyEngine {
         d.patrolZ = d.homeZ;
       }
 
+      // Biomechanical stride cadence matched to each species' leg length (minimal foot slip!)
       const moveSpd = Math.hypot(d.vx, d.vz);
-      d.walkCycle += moveSpd * dt * (d.species === 'brachiosaurus' ? 0.62 : d.species === 'trex' ? 0.88 : d.species === 'triceratops' ? 1.1 : 1.55);
+      const radPerMeter =
+        d.species === 'brachiosaurus'
+          ? 0.72
+          : d.species === 'trex'
+            ? 0.94
+            : d.species === 'triceratops'
+              ? 1.38
+              : d.species === 'parasaurolophus'
+                ? 1.28
+                : 1.88;
+      d.walkCycle += moveSpd * dt * radPerMeter;
 
       // Terrain grounding (feet slightly sink inside existing mud depressions!)
       const rawGroundY = Math.max(WATER_LEVEL - 0.55, getTerrainHeight(d.x, d.z));
       const existingMud = this.mudSystem.getDepressionAt(d.x, d.z);
       d.y = rawGroundY - existingMud * 0.18;
+
+      // Subtle terrain slope pitch so dinosaurs walk cleanly up/down riverbanks without clipping nose/tail
+      const probeDist = Math.max(1.4, spec.bodyRadius * 0.85);
+      const yFront = Math.max(WATER_LEVEL - 0.55, getTerrainHeight(d.x + Math.sin(d.yaw) * probeDist, d.z + Math.cos(d.yaw) * probeDist));
+      const yBack = Math.max(WATER_LEVEL - 0.55, getTerrainHeight(d.x - Math.sin(d.yaw) * probeDist, d.z - Math.cos(d.yaw) * probeDist));
+      const targetSlopePitch = THREE.MathUtils.clamp(-Math.atan2(yFront - yBack, probeDist * 2) * 0.65, -0.20, 0.20);
 
       // Ambient concentric ripples around dinosaurs standing/wading in the river
       if (getTerrainHeight(d.x, d.z) < WATER_LEVEL - 0.04) {
@@ -1707,7 +1752,9 @@ export class PrimalValleyEngine {
       }
 
       d.rig.root.position.set(d.x, d.y, d.z);
+      d.rig.root.rotation.order = 'YXZ';
       d.rig.root.rotation.y = d.yaw;
+      d.rig.root.rotation.x = THREE.MathUtils.lerp(d.rig.root.rotation.x, targetSlopePitch, 1 - Math.exp(-5.0 * dt));
 
       // Animate & stamp real mud footprints or river wake rings where each dinosaur foot lands
       const handleFootstep = (fx: number, fz: number) => {
